@@ -45,6 +45,29 @@ pub const PROBE_JS: &str = r#"(() => {
 pub const NO_OUTLINE_JS: &str = r#"addEventListener('DOMContentLoaded', () => { const s = document.createElement('style');
   s.textContent = 'canvas:focus, canvas:focus-visible { outline: none !important; }'; document.head.appendChild(s); });"#;
 
+/// WebGL contexts keep their last frame (preserveDrawingBuffer), so the in-page change
+/// check (tab.rs PEEK_JS) can read the canvas at any time: Ren'Py draws only when
+/// something changes, and without this its canvas read back blank between draws (The
+/// Awakening: 15 of 15 peeks blank). SCREENS_PEEK=0 leaves contexts as they are.
+pub const PRESERVE_JS: &str = r#"(() => { try {
+  if (HTMLCanvasElement.prototype.__preserve) return;
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+    return get.call(this, type, attrs);
+  };
+  HTMLCanvasElement.prototype.__preserve = true;
+} catch (e) {} })();"#;
+
+/// The init scripts every game window gets (prepare, bench, try).
+pub fn init_scripts() -> Vec<&'static str> {
+    let mut v = vec![script("LIVENESS_JS"), script("FOCUS_JS"), NO_OUTLINE_JS];
+    if std::env::var("SCREENS_PEEK").map(|v| v != "0").unwrap_or(true) {
+        v.push(PRESERVE_JS);
+    }
+    v
+}
+
 /// The Ren'Py web build's own "≡" menu button would sit in every shot.
 pub const RENPY_HIDE_MENU_JS: &str = r#"addEventListener('DOMContentLoaded', () => { const s = document.createElement('style');
   s.textContent = '#ContextContainer{display:none!important}'; document.head.appendChild(s); });"#;

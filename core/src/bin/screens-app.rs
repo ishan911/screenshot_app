@@ -182,7 +182,7 @@ async fn main() -> Result<()> {
             let log: screens_core::Log = Arc::new(|l: String| println!("{l}"));
             let api = Api::new("http://localhost", "none")?;
             let monitor = screens_core::monitor::Monitor::attach(&tab.page, api, 0, None, false, log.clone()).await?;
-            for src in [js::script("LIVENESS_JS"), js::script("FOCUS_JS"), js::NO_OUTLINE_JS] {
+            for src in js::init_scripts() {
                 chrome::raw(&tab.page, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await?;
             }
             chrome::raw(&tab.page, "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await?;
@@ -296,7 +296,7 @@ async fn main() -> Result<()> {
                 tasks.push(tokio::spawn(async move {
                     let host = browsers.for_slot(slot).await?;
                     let tab = host.open_tab(slot, false).await?;
-                    for src in [js::script("LIVENESS_JS"), js::script("FOCUS_JS"), js::NO_OUTLINE_JS] {
+                    for src in js::init_scripts() {
                         chrome::raw(&tab.page, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await?;
                     }
                     chrome::raw(&tab.page, "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await?;
@@ -342,8 +342,8 @@ async fn main() -> Result<()> {
                     let (min, avg) = (f.iter().cloned().fold(f64::MAX, f64::min), f.iter().sum::<f64>() / f.len().max(1) as f64);
                     host.close_tab(tab).await;
                     anyhow::Ok(format!(
-                        "{:<34} kept {:>2}  lines {:>3}  fps avg {:>5.1} min {:>5.1}  shot {:>4} ms  {}",
-                        url.rsplit('/').nth(1).unwrap_or(&url), kept, outcome.lines, avg, if f.is_empty() { 0.0 } else { min }, gt.grab_mean_ms(), outcome.outcome
+                        "{:<34} kept {:>2}  lines {:>3}  fps avg {:>5.1} min {:>5.1}  shot {:>4} ms  peeks {:>4}  {}",
+                        url.rsplit('/').nth(1).unwrap_or(&url), kept, outcome.lines, avg, if f.is_empty() { 0.0 } else { min }, gt.grab_mean_ms(), gt.peek_count(), outcome.outcome
                     ))
                 }));
             }

@@ -654,4 +654,46 @@ mod pool_tests {
         b.shutdown_all().await;
         let _ = std::fs::remove_dir_all(base);
     }
+
+    /// SCREENS_LEAK_URL=<canvas game> ... pool_peek -- --ignored --nocapture: in-page
+    /// change check vs screenshot on the same frame (difference, time).
+    #[tokio::test]
+    #[ignore]
+    async fn pool_peek_parity() {
+        let Ok(url) = std::env::var("SCREENS_LEAK_URL") else { return };
+        let exe = PathBuf::from(std::env::var("SCREENS_CHROME_EXE").expect("SCREENS_CHROME_EXE"));
+        let base = std::env::temp_dir().join(format!("pool-peek-{}", std::process::id()));
+        let b = Browsers::new(exe, base.clone(), true);
+        let h = b.for_slot(0).await.unwrap();
+        let t = h.open_tab(0, false).await.unwrap();
+        for src in crate::js::init_scripts() {
+            raw(&t.page, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await.unwrap();
+        }
+        raw(&t.page, "Page.navigate", json!({ "url": url })).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        let gt = crate::tab::GameTab::new(t.page.clone());
+        for i in 0..3 {
+            let t0 = std::time::Instant::now();
+            let p = gt.sharp().await.unwrap();
+            let tp = t0.elapsed().as_millis();
+            let t0 = std::time::Instant::now();
+            let g = gt.grab(Some(320.0), 50, None).await.unwrap();
+            let tg = t0.elapsed().as_millis();
+            let g = crate::shots::grey(&g.image, 160, 90);
+            let moved = p.iter().zip(&g).filter(|(a, b)| (**a - **b).abs() > 20.0).count() as f32 / p.len() as f32;
+            println!("PEEK {i}: peeks {} | peek {tp} ms, grab {tg} ms | mean diff {:.2}, share moved >20: {:.3}", gt.peek_count(), crate::shots::mean_diff(&p, &g), moved);
+        }
+        for i in 0..15 {
+            let v = gt.eval(&format!("({})(64, 36)", crate::tab::PEEK_JS), true).await;
+            let r = v.as_ref().and_then(|v| v.as_str()).map(|s| if s.len() > 16 { "image" } else { s }).unwrap_or("none").to_string();
+            let fr = gt.eval("window.__shotTicks ? window.__shotTicks() : -1", false).await;
+            println!("PEEKRAW {i}: {r} ticks {fr:?}");
+            if i == 5 { gt.press(&crate::tab::SPACE).await; }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        h.close_tab(t).await;
+        drop(h);
+        b.shutdown_all().await;
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

@@ -1553,7 +1553,7 @@ impl Runner {
             log(format!("Auto-repair off: {}.", game.repair_note.clone().unwrap_or_else(|| "this game cannot be repaired".into())));
         }
         let monitor = Monitor::attach(p, self.api.clone(), game.id, game.root(), repair, log.clone()).await?;
-        for src in [js::script("LIVENESS_JS"), js::script("FOCUS_JS"), js::NO_OUTLINE_JS] {
+        for src in js::init_scripts() {
             raw(p, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await?;
         }
         if game.engine.as_deref() == Some("renpy") {

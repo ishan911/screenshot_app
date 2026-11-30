@@ -29,7 +29,56 @@ pub struct GameTab {
     /// Total ms spent waiting on screenshots and their count, for [diagnose] lines.
     grab_ms: Arc<AtomicU64>,
     grabs: Arc<AtomicU64>,
+    /// in-page change checks (PEEK_JS): peeks that worked, failures in a row
+    peeks: Arc<AtomicU64>,
+    peek_misses: Arc<AtomicU64>,
 }
+
+/// The change checks (tiny / sharp / medium) read the game's canvas in the page,
+/// right after its next frame, instead of a Page.captureScreenshot: a screenshot is
+/// composited and encoded in the browser and GPU processes that every game in a
+/// shared Chrome waits on (shots 78 -> 608 ms with 2 games per Chrome), while this
+/// runs in the game's own renderer. Returns base64 RGB at w x h (the canvas placed
+/// where it sits in the view, over black), or a reason: nocanvas (no canvas covering
+/// half the view: HTML games), tainted, blank (the frame was already presented).
+pub const PEEK_JS: &str = r#"(w, h) => new Promise((done) => {
+  const read = () => { try {
+    let cv = null, area = 0;
+    for (const c of document.getElementsByTagName('canvas')) {
+      if (c.id === 'UpperCanvas') continue;
+      const st = getComputedStyle(c);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+      const r = c.getBoundingClientRect();
+      const a = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+      if (a > area) { cv = c; area = a; }
+    }
+    if (!cv || area < innerWidth * innerHeight * 0.5 || !cv.width || !cv.height) return 'nocanvas';
+    let s = window.__peekCanvas;
+    if (!s) { s = window.__peekCanvas = document.createElement('canvas'); s.__ctx = s.getContext('2d', { willReadFrequently: true }); }
+    if (s.width !== w || s.height !== h) { s.width = w; s.height = h; }
+    const ctx = s.__ctx, r = cv.getBoundingClientRect();
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(cv, r.left * w / innerWidth, r.top * h / innerHeight, r.width * w / innerWidth, r.height * h / innerHeight);
+    let d;
+    try { d = ctx.getImageData(0, 0, w, h).data; } catch (e) { return 'tainted'; }
+    const out = new Uint8Array(w * h * 3);
+    let alpha = 0;
+    for (let i = 0, j = 0; i < d.length; i += 4, j += 3) {
+      const a = d[i + 3]; alpha += a;
+      out[j] = d[i] * a / 255; out[j + 1] = d[i + 1] * a / 255; out[j + 2] = d[i + 2] * a / 255;
+    }
+    if (!alpha) return 'blank';
+    let bin = '';
+    for (let i = 0; i < out.length; i += 0x8000) bin += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+    return btoa(bin);
+  } catch (e) { return 'error'; } };
+  // after the game's own callbacks of the next frame (ours is registered after
+  // theirs), while its WebGL drawing buffer still holds that frame
+  let settled = false;
+  const finish = () => { if (!settled) { settled = true; done(read()); } };
+  requestAnimationFrame(finish);
+  setTimeout(finish, 300);
+})"#;
 
 pub struct Key {
     pub key: &'static str,
@@ -57,6 +106,8 @@ impl GameTab {
             vh: VIEW_H as f64,
             grab_ms: Arc::new(AtomicU64::new(0)),
             grabs: Arc::new(AtomicU64::new(0)),
+            peeks: Arc::new(AtomicU64::new(0)),
+            peek_misses: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -166,18 +217,45 @@ impl GameTab {
         Ok(Grab { image, jpeg })
     }
 
+    /// The view at w x h for a change check: the game's canvas read in the page
+    /// (PEEK_JS), else a small screenshot. Once peeks have worked in this tab they are
+    /// kept (a check compares like with like) unless 5 fail in a row. SCREENS_PEEK=0: off.
+    async fn small_view(&self, w: u32, h: u32, quality: i64) -> Option<DynamicImage> {
+        if std::env::var("SCREENS_PEEK").map(|v| v != "0").unwrap_or(true) && self.peek_misses.load(Ordering::Relaxed) < 5 {
+            let v = tokio::time::timeout(Duration::from_secs(3), self.eval(&format!("({PEEK_JS})({w}, {h})"), true)).await.ok().flatten();
+            if let Some(img) = v.as_ref().and_then(|v| v.as_str()).filter(|s| s.len() > 16).and_then(|b64| {
+                let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+                image::RgbImage::from_raw(w, h, raw).map(DynamicImage::ImageRgb8)
+            }) {
+                self.peeks.fetch_add(1, Ordering::Relaxed);
+                self.peek_misses.store(0, Ordering::Relaxed);
+                return Some(img);
+            }
+            // a page with no canvas yet (loading) does not count against peeks until one worked
+            if self.peeks.load(Ordering::Relaxed) > 0 {
+                self.peek_misses.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.grab(Some(w as f64), quality, None).await.ok().map(|g| g.image)
+    }
+
     /// 32x18 RGB: "has anything changed?"
     pub async fn tiny(&self) -> Option<Vec<f32>> {
-        self.grab(Some(64.0), 30, None).await.ok().map(|g| shots::thumb(&g.image, 32, 18))
+        self.small_view(64, 36, 30).await.map(|i| shots::thumb(&i, 32, 18))
     }
 
     /// 160x90 grey: fine enough to see one new line of text.
     pub async fn sharp(&self) -> Option<Vec<f32>> {
-        self.grab(Some(320.0), 50, None).await.ok().map(|g| shots::grey(&g.image, 160, 90))
+        self.small_view(320, 180, 50).await.map(|i| shots::grey(&i, 160, 90))
     }
 
     pub async fn medium(&self) -> Option<Vec<f32>> {
-        self.grab(Some(384.0), 50, None).await.ok().map(|g| shots::grey(&g.image, 192, 108))
+        self.small_view(384, 216, 50).await.map(|i| shots::grey(&i, 192, 108))
+    }
+
+    /// Change checks read in the page so far (vs screenshots).
+    pub fn peek_count(&self) -> u64 {
+        self.peeks.load(Ordering::Relaxed)
     }
 
     /// Mean ms per screenshot so far.
