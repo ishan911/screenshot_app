@@ -252,7 +252,7 @@ impl Runner {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let limit_gb = self.settings.lock().unwrap().memory_limit_gb;
             let limit = limit_gb.map(|g| (g * (1u64 << 30) as f64) as u64).unwrap_or_else(|| memory::auto_limit(machine)).max(2 << 30);
-            let chromes = self.browsers.pids().await;
+            let chromes = self.browsers.shares().await;
             let slots = tokio::task::spawn_blocking(move || memory::per_slot(&chromes)).await.unwrap_or_default();
             let used = slots.iter().map(|(_, b)| *b).sum::<u64>() + memory::footprint(std::process::id());
             self.mem_used.store(used, Ordering::Relaxed);
@@ -260,7 +260,8 @@ impl Runner {
             let _ = self.events.send(Event::Memory { used_gb: memory::gb(used), limit_gb: memory::gb(limit) });
             let facts = format!("games take {:.1} GB, limit {:.1} GB", memory::gb(used), memory::gb(limit));
             let cap = game_cap(limit, self.target.load(Ordering::Relaxed));
-            for &(slot, bytes) in &slots {
+            // a Chrome no slot uses (usize::MAX) counts in `used`, has no game to finish
+            for &(slot, bytes) in slots.iter().filter(|(s, _)| *s != usize::MAX) {
                 if bytes > cap && self.ask_finish(slot) {
                     let _ = self.events.send(Event::Log {
                         slot,
@@ -279,7 +280,7 @@ impl Runner {
                 let _ = self.events.send(Event::Log { slot: 0, line: format!("[memory] {cur} -> {next} games at once: {facts}") });
             }
             if used > limit + limit / 5 && slots.len() > 1 {
-                if let Some(&(slot, bytes)) = slots.iter().max_by_key(|(_, b)| *b) {
+                if let Some(&(slot, bytes)) = slots.iter().filter(|(s, _)| *s != usize::MAX).max_by_key(|(_, b)| *b) {
                     let asked = self.finish.lock().unwrap().get(&slot).and_then(|f| f.asked);
                     match asked {
                         Some(t) if t.elapsed() >= Duration::from_secs(60) => {

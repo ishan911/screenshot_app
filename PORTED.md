@@ -15,6 +15,7 @@ The **player-port** agent (`.claude/agents/player-port.md`) reads this file to k
 - **OCR:** `text_heavy` and `error_on_frame` are ported. The OCR reads inside the tester (`screens.py:1594/1878`) are not, since there is no tester loop.
 
 ## Added in Rust (not in Python)
+- **Shared Chromes** (2026-11-30, `chrome.rs` `Browsers`): 2 worker slots per Chrome (`SCREENS_PER_CHROME`, 1 = one per game as before); a shared Chrome drains after `SHARED_GAMES` (4) games; ending one game closes only its window. 4 games: 7.29 -> 6.20 GB (-15%), play as good. App only.
 - Health gate before play (document status, error page, folder → index.html)
 - Progress tracker: escalate, then stop as unresponsive or loop
 - One Chrome per worker; auto-repair by Fetch interception

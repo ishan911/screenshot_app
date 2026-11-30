@@ -266,7 +266,7 @@ async fn main() -> Result<()> {
             let exe = chrome::ensure_chrome(&dir, |_, _| {}).await?;
             let profile = dir.join(format!("profile-bench-{}", std::process::id()));
             // as the app's workers: one Chrome per game (Browsers), or per_chrome games per Chrome
-            let browsers = Arc::new(chrome::Browsers::new(exe.clone(), profile.clone(), true));
+            let browsers = Arc::new(chrome::Browsers::new(exe.clone(), profile.clone(), true).with_per_chrome(per_chrome));
             // Chrome's memory: physical footprint of every Chrome process by kind, every
             // 10 s; the sample with the highest total is kept
             type Kinds = std::collections::BTreeMap<String, (u64, usize)>;
@@ -275,7 +275,7 @@ async fn main() -> Result<()> {
             let (s2, b2) = (stop_mem.clone(), browsers.clone());
             let mem = tokio::spawn(async move {
                 while !s2.load(Ordering::Relaxed) {
-                    let roots: Vec<u32> = b2.pids().await.into_iter().map(|(_, p)| p).collect();
+                    let roots: Vec<u32> = b2.pids().await;
                     let kinds = tokio::task::spawn_blocking(move || screens_core::memory::by_kind(&roots)).await.unwrap_or_default();
                     let total: u64 = kinds.values().map(|(b, _)| *b).sum();
                     {
@@ -294,7 +294,7 @@ async fn main() -> Result<()> {
                 let browsers = browsers.clone();
                 let minutes = *minutes;
                 tasks.push(tokio::spawn(async move {
-                    let host = browsers.for_slot(slot / per_chrome).await?;
+                    let host = browsers.for_slot(slot).await?;
                     let tab = host.open_tab(slot, false).await?;
                     for src in [js::script("LIVENESS_JS"), js::script("FOCUS_JS"), js::NO_OUTLINE_JS] {
                         chrome::raw(&tab.page, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await?;

@@ -95,12 +95,14 @@ fn unzip(zip: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// One Chrome for all of the app's workers.
+/// One Chrome: the games of one or more worker slots (see Browsers).
 pub struct ChromeHost {
     pub browser: Browser,
     handler: JoinHandle<()>,
-    /// open game windows by worker slot, for Show games
-    open: std::sync::Mutex<std::collections::HashMap<usize, Page>>,
+    /// open game windows by worker slot (Show games, closing one slot's game)
+    open: std::sync::Mutex<std::collections::HashMap<usize, (Page, BrowserContextId)>>,
+    /// games whose window was closed in this Chrome (Browsers retires it after SHARED_GAMES)
+    played: std::sync::atomic::AtomicU32,
     pub headless: bool,
     /// Chrome's process, to end it when the app quits (whatever state the engine is in)
     pub pid: Option<u32>,
@@ -191,7 +193,7 @@ impl ChromeHost {
                 }
             }
         });
-        Ok(ChromeHost { browser, handler, open: Default::default(), headless, pid })
+        Ok(ChromeHost { browser, handler, open: Default::default(), played: Default::default(), headless, pid })
     }
 
     /// A fresh window for worker `slot`, off-screen unless `show`.
@@ -214,7 +216,7 @@ impl ChromeHost {
             "width": VIEW_W, "height": VIEW_H, "deviceScaleFactor": 1, "mobile": false,
         }))
         .await?;
-        self.open.lock().unwrap().insert(slot, page.clone());
+        self.open.lock().unwrap().insert(slot, (page.clone(), context.clone()));
         Ok(Tab { page, context, slot })
     }
 
@@ -223,7 +225,7 @@ impl ChromeHost {
         if self.headless {
             return;
         }
-        let pages: Vec<(usize, Page)> = self.open.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
+        let pages: Vec<(usize, Page)> = self.open.lock().unwrap().iter().map(|(k, v)| (*k, v.0.clone())).collect();
         for (slot, page) in pages {
             let _ = self.place_page(&page, slot, show).await;
         }
@@ -243,12 +245,33 @@ impl ChromeHost {
     pub async fn close_tab(&self, tab: Tab) {
         {
             let mut open = self.open.lock().unwrap();
-            if open.get(&tab.slot).map(|p| p.target_id() == tab.page.target_id()).unwrap_or(false) {
+            if open.get(&tab.slot).map(|p| p.0.target_id() == tab.page.target_id()).unwrap_or(false) {
                 open.remove(&tab.slot);
             }
         }
+        self.played.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = tab.page.close().await;
         let _ = self.browser.dispose_browser_context(tab.context).await;
+    }
+
+    /// Close one slot's game window (and its browser context) from outside its run, so
+    /// the other games in this Chrome play on: that run's next CDP call fails.
+    pub async fn close_slot_tab(&self, slot: usize) {
+        let tab = self.open.lock().unwrap().remove(&slot);
+        if let Some((page, context)) = tab {
+            self.played.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = tokio::time::timeout(Duration::from_secs(10), page.close()).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.browser.dispose_browser_context(context)).await;
+        }
+    }
+
+    /// Chrome answers CDP within 5 s (not hung).
+    pub async fn responsive(&self) -> bool {
+        self.alive() && matches!(tokio::time::timeout(Duration::from_secs(5), self.browser.version()).await, Ok(Ok(_)))
+    }
+
+    pub fn played(&self) -> u32 {
+        self.played.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Chrome's process still running.
@@ -360,40 +383,128 @@ fn kill_tree(pid: u32) {
     }
 }
 
-/// One Chrome per worker. Measured on an M3 Pro: four games in one Chrome shared its
-/// GPU process and screenshot path (screenshots 0.6–2 s, a third to half fewer dialogue
-/// lines); four games in four Chromes played as well as one alone. Each slot has its
-/// own profile (`profile-<slot>`), launched when the slot first plays and closed when
-/// the slot goes away.
+/// Games a shared Chrome opens before it takes no new ones (and ends once its games
+/// are done). A closed game's renderer was once seen holding 1.3-1.8 GB ten minutes
+/// later; re-measured 2026-11-30 (pool_closed_game_memory, Dreamland): closing the
+/// window and its context took the Chrome from 1824 MB back to 269 MB within 10 s. The
+/// limit stays as a guard against slow growth over a long session.
+pub const SHARED_GAMES: u32 = 4;
+
+/// The worker slots' Chromes, `per_chrome` slots to a Chrome (slot / per_chrome).
+///
+/// 1: one Chrome per slot, a fresh one per game (as before 2026-11-30). Measured on an
+/// M3 Pro (bench --per-chrome, 4 games, 3 min): 4 Chromes 7.29 GB; 2 per Chrome 6.20 GB
+/// (-15%) with play as good (kept 15/15/15/4, shots 56-603 ms); 4 in one 5.83 GB (-20%)
+/// but slower (shots 0.3-0.6 s, Dreamland 64 lines instead of 100). Each Chrome's own
+/// parts (GPU process ~270 MB, browser ~85 MB, helpers ~100 MB) are what sharing saves.
+///
+/// A Chrome lives while some slot uses it (`for_slot` .. `close_slot`) and ends when
+/// none does. After SHARED_GAMES games it drains: no new games, ended when its last
+/// game closes, and the group's next game starts a fresh Chrome (on the group's other
+/// profile, `profile-<g>` / `profile-<g>b`). Ending one slot's game (`kill_slot`)
+/// closes only its window when the Chrome is shared and still answers.
 pub struct Browsers {
     exe: PathBuf,
     base: PathBuf,
     headless: bool,
-    hosts: tokio::sync::Mutex<std::collections::HashMap<usize, std::sync::Arc<ChromeHost>>>,
+    per_chrome: usize,
+    hosts: tokio::sync::Mutex<Vec<Host>>,
+}
+
+struct Host {
+    chrome: std::sync::Arc<ChromeHost>,
+    group: usize,
+    profile: PathBuf,
+    /// slots between for_slot and close_slot on this Chrome
+    users: std::collections::HashSet<usize>,
+    draining: bool,
+}
+
+/// Ends Chromes taken out of the list (outside its lock).
+async fn end_hosts(gone: Vec<Host>) {
+    for h in gone {
+        match std::sync::Arc::try_unwrap(h.chrome) {
+            Ok(c) => c.shutdown().await,
+            Err(c) => c.kill_now(),
+        }
+    }
 }
 
 impl Browsers {
+    /// Games per Chrome from SCREENS_PER_CHROME (default 2; 1 = one Chrome per game).
     pub fn new(exe: PathBuf, base: PathBuf, headless: bool) -> Self {
-        Browsers { exe, base, headless, hosts: Default::default() }
+        let per = std::env::var("SCREENS_PER_CHROME").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        Browsers { exe, base, headless, per_chrome: per, hosts: Default::default() }.with_per_chrome(per)
+    }
+
+    pub fn with_per_chrome(mut self, n: usize) -> Self {
+        self.per_chrome = n.clamp(1, 8);
+        self
+    }
+
+    pub fn per_chrome(&self) -> usize {
+        self.per_chrome
     }
 
     pub fn headless(&self) -> bool {
         self.headless
     }
 
-    /// This slot's Chrome, launched now if it has none (or its Chrome died).
+    /// The Chrome for this slot's game, launched now if its group has none (or its
+    /// Chrome died, or is draining). The slot uses it until `close_slot`.
     pub async fn for_slot(&self, slot: usize) -> Result<std::sync::Arc<ChromeHost>> {
+        let group = slot / self.per_chrome;
         let mut hosts = self.hosts.lock().await;
-        if let Some(h) = hosts.get(&slot) {
-            if h.alive() {
-                return Ok(h.clone());
+        let mut gone = Vec::new();
+        // dead Chromes go (their games fail and go back to the queue)
+        let mut i = 0;
+        while i < hosts.len() {
+            if hosts[i].chrome.alive() {
+                i += 1;
+            } else {
+                let h = hosts.remove(i);
+                h.chrome.kill_now();
+                gone.push(h);
             }
-            h.kill_now();
-            hosts.remove(&slot);
         }
-        let host = std::sync::Arc::new(ChromeHost::launch(&self.exe, &self.base.join(format!("profile-{slot}")), self.headless).await?);
-        hosts.insert(slot, host.clone());
-        Ok(host)
+        // already using one (a retry, or closing its window at the end)
+        if let Some(h) = hosts.iter().find(|h| h.users.contains(&slot)) {
+            return Ok(h.chrome.clone());
+        }
+        let drained_before = hosts.iter().any(|h| h.group == group && h.draining);
+        if let Some(h) = hosts.iter_mut().find(|h| h.group == group && !h.draining) {
+            if h.chrome.played() >= SHARED_GAMES && !drained_before && self.per_chrome > 1 {
+                h.draining = true;
+            } else {
+                h.users.insert(slot);
+                return Ok(h.chrome.clone());
+            }
+        }
+        // a draining Chrome nobody uses ends now
+        let mut i = 0;
+        while i < hosts.len() {
+            if hosts[i].draining && hosts[i].users.is_empty() {
+                gone.push(hosts.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        let names = [format!("profile-{group}"), format!("profile-{group}b")];
+        let name = names.iter().find(|n| !hosts.iter().any(|h| h.profile.ends_with(n.as_str()))).unwrap_or(&names[0]);
+        let profile = self.base.join(name);
+        let launched = ChromeHost::launch(&self.exe, &profile, self.headless).await;
+        let chrome = match launched {
+            Ok(c) => std::sync::Arc::new(c),
+            Err(e) => {
+                drop(hosts);
+                end_hosts(gone).await;
+                return Err(e);
+            }
+        };
+        hosts.push(Host { chrome: chrome.clone(), group, profile, users: [slot].into_iter().collect(), draining: false });
+        drop(hosts);
+        end_hosts(gone).await;
+        Ok(chrome)
     }
 
     /// The app's data folder (Chrome's profiles live in it; so do the runs' shots).
@@ -401,50 +512,146 @@ impl Browsers {
         &self.base
     }
 
-    /// (slot, Chrome's pid) of every running worker Chrome.
-    pub async fn pids(&self) -> Vec<(usize, u32)> {
-        self.hosts.lock().await.iter().filter_map(|(slot, h)| h.pid.map(|p| (*slot, p))).collect()
+    /// Every running Chrome: its pid and the slots using it.
+    pub async fn shares(&self) -> Vec<(Vec<usize>, u32)> {
+        self.hosts.lock().await.iter().filter_map(|h| h.chrome.pid.map(|p| (h.users.iter().copied().collect(), p))).collect()
     }
 
-    /// End a slot's Chrome at once (its game errors out and goes back to the queue).
+    /// Every running Chrome's pid.
+    pub async fn pids(&self) -> Vec<u32> {
+        self.shares().await.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// End this slot's game at once (it errors out and goes back to the queue): its
+    /// window when other games share the Chrome and it answers, else the whole Chrome.
     pub async fn kill_slot(&self, slot: usize) {
-        if let Some(h) = self.hosts.lock().await.remove(&slot) {
-            h.kill_now();
+        let mut hosts = self.hosts.lock().await;
+        let Some(i) = hosts.iter().position(|h| h.users.contains(&slot)) else { return };
+        if hosts[i].users.len() > 1 && hosts[i].chrome.responsive().await {
+            hosts[i].users.remove(&slot);
+            let chrome = hosts[i].chrome.clone();
+            drop(hosts);
+            chrome.close_slot_tab(slot).await;
+            return;
         }
+        let h = hosts.remove(i);
+        h.chrome.kill_now();
     }
 
+    /// This slot is done with its Chrome (after each game, and when the slot goes): a
+    /// Chrome no slot uses ends.
     pub async fn close_slot(&self, slot: usize) {
-        if let Some(h) = self.hosts.lock().await.remove(&slot) {
-            match std::sync::Arc::try_unwrap(h) {
-                Ok(h) => h.shutdown().await,
-                Err(h) => h.kill_now(),
+        let mut hosts = self.hosts.lock().await;
+        let mut leftover = Vec::new();
+        for h in hosts.iter_mut() {
+            if h.users.remove(&slot) {
+                leftover.push(h.chrome.clone());
             }
         }
+        let mut gone = Vec::new();
+        let mut i = 0;
+        while i < hosts.len() {
+            if hosts[i].users.is_empty() {
+                gone.push(hosts.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        drop(hosts);
+        // a window the run left open (an error path) in a Chrome that stays
+        for c in leftover {
+            c.close_slot_tab(slot).await;
+        }
+        end_hosts(gone).await;
     }
 
     pub async fn place_all(&self, show: bool) {
-        for h in self.hosts.lock().await.values() {
-            h.place_all(show).await;
+        for h in self.hosts.lock().await.iter() {
+            h.chrome.place_all(show).await;
         }
     }
 
     /// From anywhere (the app quitting): no await.
     pub fn kill_all(&self) {
         if let Ok(hosts) = self.hosts.try_lock() {
-            for h in hosts.values() {
-                h.kill_now();
+            for h in hosts.iter() {
+                h.chrome.kill_now();
             }
         }
     }
 
     pub async fn shutdown_all(&self) {
-        let slots: Vec<usize> = self.hosts.lock().await.keys().copied().collect();
-        for s in slots {
-            self.close_slot(s).await;
-        }
+        let gone: Vec<Host> = self.hosts.lock().await.drain(..).collect();
+        end_hosts(gone).await;
     }
 
     pub async fn count(&self) -> usize {
         self.hosts.lock().await.len()
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    /// Needs a Chrome: SCREENS_CHROME_EXE=... cargo test --release -p screens-core --lib pool -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn two_slots_share_one_chrome_and_end_apart() {
+        let exe = PathBuf::from(std::env::var("SCREENS_CHROME_EXE").expect("SCREENS_CHROME_EXE"));
+        let base = std::env::temp_dir().join(format!("pool-test-{}", std::process::id()));
+        let b = Browsers::new(exe, base.clone(), true).with_per_chrome(2);
+        let h0 = b.for_slot(0).await.unwrap();
+        let h1 = b.for_slot(1).await.unwrap();
+        assert_eq!(h0.pid, h1.pid, "slots 0 and 1 share a Chrome");
+        let h2 = b.for_slot(2).await.unwrap();
+        assert_ne!(h0.pid, h2.pid, "slot 2 is the next group");
+        let t0 = h0.open_tab(0, false).await.unwrap();
+        let t1 = h1.open_tab(1, false).await.unwrap();
+        // ending slot 0's game closes its window only: slot 1 plays on
+        b.kill_slot(0).await;
+        assert!(t0.page.evaluate("1+1").await.is_err(), "slot 0's window is closed");
+        assert_eq!(t1.page.evaluate("1+1").await.unwrap().into_value::<i64>().unwrap(), 2);
+        assert!(h1.alive());
+        // the last user leaving ends the Chrome
+        h1.close_tab(t1).await;
+        drop((h0, h1));
+        b.close_slot(1).await;
+        assert_eq!(b.count().await, 1, "only slot 2's Chrome is left");
+        b.close_slot(2).await;
+        drop(h2);
+        assert_eq!(b.count().await, 0);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// SCREENS_LEAK_URL=<game> ... pool -- --ignored --nocapture: the Chrome's footprint by
+    /// process kind with the game open 60 s, then 10 s and 60 s after its window closed.
+    #[tokio::test]
+    #[ignore]
+    async fn pool_closed_game_memory() {
+        let Ok(url) = std::env::var("SCREENS_LEAK_URL") else { return };
+        let exe = PathBuf::from(std::env::var("SCREENS_CHROME_EXE").expect("SCREENS_CHROME_EXE"));
+        let base = std::env::temp_dir().join(format!("pool-leak-{}", std::process::id()));
+        let b = Browsers::new(exe, base.clone(), true).with_per_chrome(2);
+        let h = b.for_slot(0).await.unwrap();
+        let pid = h.pid.unwrap();
+        let show = |when: &str| {
+            let k = crate::memory::by_kind(&[pid]);
+            let line: Vec<String> = k.iter().map(|(n, (b, c))| format!("{n} x{c} {} MB", b >> 20)).collect();
+            println!("LEAK {when}: total {} MB | {}", k.values().map(|v| v.0).sum::<u64>() >> 20, line.join(", "));
+        };
+        show("empty");
+        let t = h.open_tab(0, false).await.unwrap();
+        raw(&t.page, "Page.navigate", json!({ "url": url })).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        show("game open 60 s");
+        h.close_tab(t).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        show("closed 10 s");
+        tokio::time::sleep(Duration::from_secs(50)).await;
+        show("closed 60 s");
+        drop(h);
+        b.shutdown_all().await;
+        let _ = std::fs::remove_dir_all(base);
     }
 }

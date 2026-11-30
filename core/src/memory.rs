@@ -62,10 +62,22 @@ fn tree(root: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
     out
 }
 
-/// Footprint per worker slot (its Chrome and all of Chrome's processes), bytes.
-pub fn per_slot(chromes: &[(usize, u32)]) -> Vec<(usize, u64)> {
+/// Footprint per worker slot, bytes: each Chrome (with all its processes) split evenly
+/// over the slots using it (`Browsers::shares`). A Chrome no slot uses counts as slot
+/// usize::MAX (still memory taken).
+pub fn per_slot(chromes: &[(Vec<usize>, u32)]) -> Vec<(usize, u64)> {
     let parents = parents();
-    chromes.iter().map(|(slot, pid)| (*slot, tree(*pid, &parents).into_iter().map(footprint).sum())).collect()
+    let mut out = Vec::new();
+    for (slots, pid) in chromes {
+        let total: u64 = tree(*pid, &parents).into_iter().map(footprint).sum();
+        if slots.is_empty() {
+            out.push((usize::MAX, total));
+        }
+        for s in slots {
+            out.push((*s, total / slots.len() as u64));
+        }
+    }
+    out
 }
 
 /// Footprint of every process under the given Chromes, by Chrome's process kind
@@ -144,7 +156,7 @@ mod probe {
             let pid: u32 = p.parse().unwrap();
             println!("PROBE {pid} {} MB", super::footprint(pid) >> 20);
         }
-        let chromes: Vec<(usize, u32)> = std::env::var("SCREENS_PROBE_ROOTS").unwrap_or_default().split_whitespace().enumerate().map(|(i, p)| (i, p.parse().unwrap())).collect();
+        let chromes: Vec<(Vec<usize>, u32)> = std::env::var("SCREENS_PROBE_ROOTS").unwrap_or_default().split_whitespace().enumerate().map(|(i, p)| (vec![i], p.parse().unwrap())).collect();
         for (slot, b) in super::per_slot(&chromes) {
             println!("SLOT {slot} {} MB", b >> 20);
         }

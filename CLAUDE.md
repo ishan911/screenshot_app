@@ -37,9 +37,9 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | Server API (claim, upload, eligibility) | `api.rs` | | server side: `routes/api.php` `screens` prefix, `app/Http/Controllers/Screens*Controller.php` |
 | Missing-file auto-repair, error capture | `monitor.rs` | `Filler`, `Fixer`, `serve_from_cdn` | |
 | Page health gate (404 / blank) | `health.rs` | | |
-| Chrome launch, flags, headless | `chrome.rs` | | browser-screens.md "Screens app" |
+| Chrome launch, flags, headless; the pool (2 slots per Chrome, `SCREENS_PER_CHROME`) | `chrome.rs` (`Browsers`) | | browser-screens.md "Screens app" |
 | One window: input (held keys/clicks), screenshots, in-page eval | `tab.rs` | `Session.click/press/shot` | |
-| RAM per worker | `memory.rs` | | |
+| RAM per worker (a shared Chrome split over its slots), by process kind | `memory.rs` | | |
 | In-game scripts / word lists | `js.rs` + `js/screens.json` (**generated**: run `tools/sync_screens_js.py <pghub_scrapper>`, never hand-edit) | strings in `screens.py` | |
 | CLI (`run`, `play`, `try`, `smoke`, `eval`) | `bin/screens-app.rs` | `screens.py main`, `bench.py` | |
 | Tauri commands, keychain, settings file | `app/src/main.rs` | | |

@@ -240,6 +240,8 @@ under 8%, and stops at 6 (`max_workers`). Each slot has its own profile
 (`profile-<slot>`); its Chrome starts when the slot first plays (slot 0 at Start, so a
 launch problem shows at once) and closes when the slot goes.
 
+**Two games per Chrome (2026-11-30, `chrome::Browsers`, `SCREENS_PER_CHROME`, default 2).** Re-measured with `screens-app bench --per-chrome N` (M3 Pro 18 GB, 3 min, Awakening / Dreamland / Reunion / House Chores), footprint by process kind (`memory::by_kind`): 4 Chromes 7.29 GB (1.82 GB a game: GPU 3.14, renderers 3.64, browser 0.34, helpers 0.16); 2 per Chrome 6.20 GB (-15%), kept 15/15/15/4 and lines as good, shots 56-603 ms; 4 in one 5.83 GB (-20%) but shots 0.3-0.6 s and Dreamland 64 lines / 10 kept instead of 100 / 15. What sharing saves is each Chrome's own part (GPU process ~270 MB, browser ~85 MB, small renderers ~100 MB); each game's own GPU memory and renderer stay. Slots 2k and 2k+1 share a Chrome; it ends when neither uses it, drains after 4 games, and ending one game (memory guard, watchdog, sleep) closes only its window while the Chrome answers. Closing a game's window frees its memory (Dreamland: 1824 -> 269 MB within 10 s), so the "closed renderer held 1.3-1.8 GB" below no longer reproduces.
+
 **Memory over a long session (2026-11-16).** The app grew to ~10 GB over a day. The
 window kept every run's kept shots full size (0.5-1 MB each, up to 120 per game) for
 every game played in the session: ~33 MB per game measured, so ~300 games is ~10 GB.
