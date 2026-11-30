@@ -68,6 +68,35 @@ pub fn per_slot(chromes: &[(usize, u32)]) -> Vec<(usize, u64)> {
     chromes.iter().map(|(slot, pid)| (*slot, tree(*pid, &parents).into_iter().map(footprint).sum())).collect()
 }
 
+/// Footprint of every process under the given Chromes, by Chrome's process kind
+/// ("browser", "gpu-process", "renderer", "utility", ...), bytes, with a count of each.
+/// For measuring what a shared Chrome saves (bench --per-chrome).
+pub fn by_kind(roots: &[u32]) -> std::collections::BTreeMap<String, (u64, usize)> {
+    let parents = parents();
+    let mut kinds: HashMap<u32, String> = HashMap::new();
+    #[cfg(unix)]
+    if let Ok(o) = std::process::Command::new("ps").args(["-axww", "-o", "pid=,command="]).output() {
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            let line = line.trim_start();
+            let (pid, cmd) = line.split_once(' ').unwrap_or((line, ""));
+            if let Ok(pid) = pid.parse::<u32>() {
+                let kind = cmd.split_whitespace().find_map(|a| a.strip_prefix("--type=")).unwrap_or("browser");
+                kinds.insert(pid, kind.to_string());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for root in roots {
+        for pid in tree(*root, &parents) {
+            let kind = kinds.get(&pid).cloned().unwrap_or_else(|| "other".into());
+            let e = out.entry(kind).or_insert((0u64, 0usize));
+            e.0 += footprint(pid);
+            e.1 += 1;
+        }
+    }
+    out
+}
+
 /// The machine's memory, bytes.
 pub fn total_memory() -> u64 {
     sysinfo::System::new().map(|mut s| {

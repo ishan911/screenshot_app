@@ -70,6 +70,10 @@ enum Cmd {
         games: Vec<String>,
         #[arg(long, default_value_t = 3)]
         minutes: u64,
+        /// games per Chrome: 1 = one Chrome per game (as the app's workers), N = the
+        /// games share Chromes N at a time, each in its own browser context
+        #[arg(long, default_value_t = 1)]
+        per_chrome: usize,
     },
     /// Measure the local vision pass on the owner-reviewed evaluation set (bench/eval:
     /// labels.json, crops.json, identities.json, pair_answers.json, claude_groups.json).
@@ -257,25 +261,27 @@ async fn main() -> Result<()> {
             host.shutdown().await;
             let _ = std::fs::remove_dir_all(&profile);
         }
-        Cmd::Bench { games, minutes } => {
+        Cmd::Bench { games, minutes, per_chrome } => {
+            let per_chrome = (*per_chrome).max(1);
             let exe = chrome::ensure_chrome(&dir, |_, _| {}).await?;
             let profile = dir.join(format!("profile-bench-{}", std::process::id()));
-            // as the app's workers: one Chrome per game (Browsers)
+            // as the app's workers: one Chrome per game (Browsers), or per_chrome games per Chrome
             let browsers = Arc::new(chrome::Browsers::new(exe.clone(), profile.clone(), true));
-            let pid: Option<u32> = None;
-            // Chrome's memory: the browser and all its helpers, sampled every 10 s
-            let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            // Chrome's memory: physical footprint of every Chrome process by kind, every
+            // 10 s; the sample with the highest total is kept
+            type Kinds = std::collections::BTreeMap<String, (u64, usize)>;
+            let peak = Arc::new(std::sync::Mutex::new((0u64, Kinds::new())));
             let (p2, stop_mem) = (peak.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
-            let profile_s = profile.to_string_lossy().to_string();
-            let s2 = stop_mem.clone();
+            let (s2, b2) = (stop_mem.clone(), browsers.clone());
             let mem = tokio::spawn(async move {
                 while !s2.load(Ordering::Relaxed) {
-                    let _ = pid;
+                    let roots: Vec<u32> = b2.pids().await.into_iter().map(|(_, p)| p).collect();
+                    let kinds = tokio::task::spawn_blocking(move || screens_core::memory::by_kind(&roots)).await.unwrap_or_default();
+                    let total: u64 = kinds.values().map(|(b, _)| *b).sum();
                     {
-                        let out = std::process::Command::new("sh").arg("-c").arg(format!("ps -axo rss=,command= | grep -F '{}' | grep -v grep | awk '{{s+=$1}} END {{print s}}'", profile_s)).output();
-                        if let Ok(o) = out {
-                            let kb: u64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0);
-                            p2.fetch_max(kb, Ordering::Relaxed);
+                        let mut p = p2.lock().unwrap();
+                        if total > p.0 {
+                            *p = (total, kinds);
                         }
                     }
                     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -288,7 +294,7 @@ async fn main() -> Result<()> {
                 let browsers = browsers.clone();
                 let minutes = *minutes;
                 tasks.push(tokio::spawn(async move {
-                    let host = browsers.for_slot(slot).await?;
+                    let host = browsers.for_slot(slot / per_chrome).await?;
                     let tab = host.open_tab(slot, false).await?;
                     for src in [js::script("LIVENESS_JS"), js::script("FOCUS_JS"), js::NO_OUTLINE_JS] {
                         chrome::raw(&tab.page, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src })).await?;
@@ -334,7 +340,14 @@ async fn main() -> Result<()> {
             }
             stop_mem.store(true, Ordering::Relaxed);
             mem.abort();
-            println!("== {} games at once, {}s, Chrome memory peak {} MB", games.len(), t0.elapsed().as_secs(), peak.load(Ordering::Relaxed) / 1024);
+            let (total, kinds) = peak.lock().unwrap().clone();
+            println!(
+                "== {} games at once, {} per Chrome ({} Chromes), {}s, Chrome footprint peak {} MB ({} MB per game)",
+                games.len(), per_chrome, games.len().div_ceil(per_chrome), t0.elapsed().as_secs(), total >> 20, (total / games.len().max(1) as u64) >> 20
+            );
+            for (kind, (bytes, n)) in &kinds {
+                println!("   {:<14} {:>2} processes {:>6} MB", kind, n, bytes >> 20);
+            }
             for l in lines {
                 println!("{l}");
             }
