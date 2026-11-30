@@ -311,6 +311,16 @@ async fn main() -> Result<()> {
                     let probe_tab = gt.clone();
                     let fps = Arc::new(std::sync::Mutex::new(Vec::<f64>::new()));
                     let f2 = fps.clone();
+                    // memory experiment: SCREENS_PRESSURE_SECS=N sends Chrome a critical memory
+                    // pressure signal every N s (it drops caches: decoded images, GPU resources)
+                    let pressure = std::env::var("SCREENS_PRESSURE_SECS").ok().and_then(|v| v.parse::<u64>().ok());
+                    let pressure_tab = gt.clone();
+                    let presser = pressure.map(|secs| tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(secs)).await;
+                            let _ = pressure_tab.cdp("Memory.simulatePressureNotification", json!({ "level": "critical" })).await;
+                        }
+                    }));
                     let sampler = tokio::spawn(async move {
                         loop {
                             tokio::time::sleep(Duration::from_secs(20)).await;
@@ -320,10 +330,13 @@ async fn main() -> Result<()> {
                             }
                         }
                     });
-                    let log: screens_core::Log = Arc::new(|_| {});
+                    let log: screens_core::Log = Arc::new(|l: String| if l.contains("[memory]") { eprintln!("{l}") });
                     let mut session = screens_core::player::Session::new(gt.clone(), game, log, Arc::new(|_| {}), Arc::default());
                     let outcome = session.run(minutes * 60, 15, 40).await;
                     sampler.abort();
+                    if let Some(p) = presser {
+                        p.abort();
+                    }
                     let kept = session.strip.pick_best(15).len();
                     let f = fps.lock().unwrap().clone();
                     let (min, avg) = (f.iter().cloned().fold(f64::MAX, f64::min), f.iter().sum::<f64>() / f.len().max(1) as f64);

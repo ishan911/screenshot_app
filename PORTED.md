@@ -15,6 +15,7 @@ The **player-port** agent (`.claude/agents/player-port.md`) reads this file to k
 - **OCR:** `text_heavy` and `error_on_frame` are ported. The OCR reads inside the tester (`screens.py:1594/1878`) are not, since there is no tester loop.
 
 ## Added in Rust (not in Python)
+- **Ren'Py image cache 64 MB** (2026-11-30, `player/mod.rs` `fast_text`, `RENPY_CACHE_MB`, `SCREENS_RENPY_CACHE_MB`): Ren'Py's default 300 MB cache capped through the bridge. 4 games 2 per Chrome: 6.81 -> 5.56 GB (-18%), kept and lines the same. screens.py could take the same line (one game at a time, so less pressing there).
 - **Shared Chromes** (2026-11-30, `chrome.rs` `Browsers`): 2 worker slots per Chrome (`SCREENS_PER_CHROME`, 1 = one per game as before); a shared Chrome drains after `SHARED_GAMES` (4) games; ending one game closes only its window. 4 games: 7.29 -> 6.20 GB (-15%), play as good. App only.
 - Health gate before play (document status, error page, folder → index.html)
 - Progress tracker: escalate, then stop as unresponsive or loop

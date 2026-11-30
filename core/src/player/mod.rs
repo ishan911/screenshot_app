@@ -616,12 +616,28 @@ impl Session {
 
     // ---------------------------------------------------------------- fast text
 
+/// Ren'Py's image cache cap, MB (see fast_text).
+pub const RENPY_CACHE_MB: u32 = 64;
+
     async fn fast_text(&mut self) {
         if self.engine == "renpy" && self.bridge && !self.fast_set {
             if self.rpy(js::script("RENPY_FAST_TEXT"), 4000).await == Some(Value::Bool(true)) {
                 self.fast_set = true;
                 self.fast_on = true;
                 self.say("[fast] Ren'Py: instant text, no transitions");
+                // Ren'Py's image cache (its default 300 MB of decoded images, in the game's
+                // wasm heap and as GPU textures) capped at RENPY_CACHE_MB. bench 2026-11-30,
+                // 4 games 2 per Chrome: 6.81 -> 5.56 GB (-18%; GPU 2.93 -> 2.07 GB), kept
+                // and lines the same; 32 MB saved only 0.18 GB more. SCREENS_RENPY_CACHE_MB
+                // overrides (0: Ren'Py's own size).
+                let mb = std::env::var("SCREENS_RENPY_CACHE_MB").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(Self::RENPY_CACHE_MB);
+                if mb > 0 {
+                    let code = format!(
+                        "import renpy\nrenpy.config.image_cache_size_mb = {mb}\nc = renpy.display.im.cache\nif hasattr(c, 'cache_limit'):\n    c.cache_limit = {mb} * 1024 * 1024 // 4\nif hasattr(c, 'cleanout'):\n    c.cleanout()\nresult = getattr(c, 'cache_limit', -1)"
+                    );
+                    let r = self.rpy(&code, 4000).await;
+                    self.say(&format!("[memory] Ren'Py image cache {mb} MB: {r:?}"));
+                }
             }
         } else if self.engine == "rpgm" {
             if is_truthy(&self.eval("!!(window.Window_Message && Window_Message.prototype.__fastText)").await) {
