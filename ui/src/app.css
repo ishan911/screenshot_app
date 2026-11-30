@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-50: #f5f3ff;
+  --color-brand-100: #ede9fe;
+  --color-brand-500: #8b5cf6;
+  --color-brand-600: #7c3aed;
+  --color-brand-700: #6d28d9;
+}
+
+@utility btn {
+  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40;
+}
+@utility btn-primary {
+  @apply btn bg-brand-600 text-white hover:bg-brand-500;
+}
+@utility btn-ghost {
+  @apply btn bg-zinc-800 text-zinc-200 hover:bg-zinc-700;
+}
+@utility btn-danger {
+  @apply btn bg-rose-600/90 text-white hover:bg-rose-500;
+}
+@utility input {
+  @apply rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-brand-500 focus:outline-none;
+}
+@utility chip {
+  @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium;
+}
+
+html, body { height: 100%; }
+body {
+  @apply bg-zinc-950 text-zinc-100 antialiased;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { @apply rounded-full bg-zinc-700; }

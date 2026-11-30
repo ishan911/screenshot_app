@@ -1,0 +1,8 @@
+/target/
+/ui/node_modules/
+/ui/dist/
+/app/gen/
+/app/icons/android/
+/app/icons/ios/
+/bench/eval/.venv/
+.DS_Store

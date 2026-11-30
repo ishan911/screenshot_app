@@ -1,0 +1,29 @@
+[package]
+name = "screens-app-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "bsfg Screens: plays games, fixes missing files and screenshots them, unattended"
+
+[[bin]]
+name = "bsfg-screens"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+screens-core = { path = "../core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+url = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri-plugin-opener = { version = "2", default-features = false }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }

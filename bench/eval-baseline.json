@@ -1,0 +1,242 @@
+{
+  "3d: same woman precision": {
+    "pct": 92.30769,
+    "n": 455,
+    "higher_is_better": true
+  },
+  "3d: same woman recall": {
+    "pct": 81.71206,
+    "n": 514,
+    "higher_is_better": true
+  },
+  "3d: women found": {
+    "pct": 98.630135,
+    "n": 73,
+    "higher_is_better": true
+  },
+  "3d: women wrongly counted": {
+    "pct": 11.111111,
+    "n": 18,
+    "higher_is_better": false
+  },
+  "anime: same woman precision": {
+    "pct": 100.0,
+    "n": 4,
+    "higher_is_better": true
+  },
+  "anime: same woman recall": {
+    "pct": 3.539823,
+    "n": 113,
+    "higher_is_better": true
+  },
+  "anime: women found": {
+    "pct": 98.611115,
+    "n": 72,
+    "higher_is_better": true
+  },
+  "anime: women wrongly counted": {
+    "pct": 0.0,
+    "n": 38,
+    "higher_is_better": false
+  },
+  "tag 3d:bikini precision": {
+    "pct": 100.0,
+    "n": 3,
+    "higher_is_better": true
+  },
+  "tag 3d:bikini recall": {
+    "pct": 100.0,
+    "n": 3,
+    "higher_is_better": true
+  },
+  "tag 3d:breasts precision": {
+    "pct": 100.0,
+    "n": 51,
+    "higher_is_better": true
+  },
+  "tag 3d:breasts recall": {
+    "pct": 83.60656,
+    "n": 61,
+    "higher_is_better": true
+  },
+  "tag 3d:buttocks precision": {
+    "pct": 85.71429,
+    "n": 7,
+    "higher_is_better": true
+  },
+  "tag 3d:buttocks recall": {
+    "pct": 46.153847,
+    "n": 13,
+    "higher_is_better": true
+  },
+  "tag 3d:cleavage precision": {
+    "pct": 100.0,
+    "n": 9,
+    "higher_is_better": true
+  },
+  "tag 3d:cleavage recall": {
+    "pct": 39.130436,
+    "n": 23,
+    "higher_is_better": true
+  },
+  "tag 3d:close_up_face precision": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag 3d:close_up_face recall": {
+    "pct": 0.0,
+    "n": 3,
+    "higher_is_better": true
+  },
+  "tag 3d:full_body_female precision": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag 3d:full_body_female recall": {
+    "pct": 0.0,
+    "n": 22,
+    "higher_is_better": true
+  },
+  "tag 3d:large_breasts precision": {
+    "pct": 88.0,
+    "n": 25,
+    "higher_is_better": true
+  },
+  "tag 3d:large_breasts recall": {
+    "pct": 64.70588,
+    "n": 34,
+    "higher_is_better": true
+  },
+  "tag 3d:lingerie precision": {
+    "pct": 100.0,
+    "n": 11,
+    "higher_is_better": true
+  },
+  "tag 3d:lingerie recall": {
+    "pct": 68.75,
+    "n": 16,
+    "higher_is_better": true
+  },
+  "tag 3d:nude_female precision": {
+    "pct": 55.555557,
+    "n": 18,
+    "higher_is_better": true
+  },
+  "tag 3d:nude_female recall": {
+    "pct": 71.42857,
+    "n": 14,
+    "higher_is_better": true
+  },
+  "tag 3d:thighs precision": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag 3d:thighs recall": {
+    "pct": 0.0,
+    "n": 34,
+    "higher_is_better": true
+  },
+  "tag anime:bikini precision": {
+    "pct": 66.666664,
+    "n": 3,
+    "higher_is_better": true
+  },
+  "tag anime:bikini recall": {
+    "pct": 40.0,
+    "n": 5,
+    "higher_is_better": true
+  },
+  "tag anime:breasts precision": {
+    "pct": 98.3871,
+    "n": 62,
+    "higher_is_better": true
+  },
+  "tag anime:breasts recall": {
+    "pct": 96.82539,
+    "n": 63,
+    "higher_is_better": true
+  },
+  "tag anime:buttocks precision": {
+    "pct": 100.0,
+    "n": 10,
+    "higher_is_better": true
+  },
+  "tag anime:buttocks recall": {
+    "pct": 76.92308,
+    "n": 13,
+    "higher_is_better": true
+  },
+  "tag anime:cleavage precision": {
+    "pct": 100.0,
+    "n": 12,
+    "higher_is_better": true
+  },
+  "tag anime:cleavage recall": {
+    "pct": 38.70968,
+    "n": 31,
+    "higher_is_better": true
+  },
+  "tag anime:close_up_face precision": {
+    "pct": 0.0,
+    "n": 1,
+    "higher_is_better": true
+  },
+  "tag anime:close_up_face recall": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag anime:full_body_female precision": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag anime:full_body_female recall": {
+    "pct": 0.0,
+    "n": 21,
+    "higher_is_better": true
+  },
+  "tag anime:large_breasts precision": {
+    "pct": 95.55556,
+    "n": 45,
+    "higher_is_better": true
+  },
+  "tag anime:large_breasts recall": {
+    "pct": 91.489365,
+    "n": 47,
+    "higher_is_better": true
+  },
+  "tag anime:lingerie precision": {
+    "pct": 41.666668,
+    "n": 12,
+    "higher_is_better": true
+  },
+  "tag anime:lingerie recall": {
+    "pct": 41.666668,
+    "n": 12,
+    "higher_is_better": true
+  },
+  "tag anime:nude_female precision": {
+    "pct": 97.560974,
+    "n": 41,
+    "higher_is_better": true
+  },
+  "tag anime:nude_female recall": {
+    "pct": 95.2381,
+    "n": 42,
+    "higher_is_better": true
+  },
+  "tag anime:thighs precision": {
+    "pct": 0.0,
+    "n": 0,
+    "higher_is_better": true
+  },
+  "tag anime:thighs recall": {
+    "pct": 0.0,
+    "n": 53,
+    "higher_is_better": true
+  }
+}

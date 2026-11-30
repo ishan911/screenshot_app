@@ -1,0 +1,14 @@
+{
+  "machine": "Apple M3 Pro, 18 GB",
+  "date": "2026-11-16",
+  "minutes": 3,
+  "note": "screens-app bench, headless, each game in its own Chrome, no server / AI / repair",
+  "games": {
+    "the-awakening": { "kept": 15, "lines": 85 },
+    "reunion": { "kept": 15, "lines": 145 },
+    "dreamland": { "kept": 14, "lines": 81 },
+    "house-chores": { "kept": 9, "lines": 9 },
+    "animeverseisland": { "kept": 15, "lines": 43 },
+    "holehouse": { "kept": 1, "lines": 0 }
+  }
+}
