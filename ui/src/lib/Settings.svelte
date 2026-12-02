@@ -7,6 +7,7 @@
   let c = $state<Config>({ ...(app.config as Config) })
   let auto = $state(c.workers === null)
   let memAuto = $state(c.memory_limit_gb == null)
+  let perAuto = $state(c.games_per_chrome == null)
   const general = $derived(generalLog())
 
   async function save() {
@@ -14,6 +15,7 @@
       ...c,
       workers: auto ? null : Math.max(1, Math.min(10, Number(c.workers) || 1)),
       memory_limit_gb: memAuto ? null : Math.max(2, Math.min(256, Number(c.memory_limit_gb) || 8)),
+      games_per_chrome: perAuto ? null : Math.max(1, Math.min(4, Number(c.games_per_chrome) || 2)),
     }
     const ok = await call('save_config', { config })
     if (ok !== undefined) {
@@ -88,6 +90,15 @@
           {#if !memAuto}<input class="input w-20" type="number" min="2" max="256" step="1" bind:value={c.memory_limit_gb} /> GB{/if}
         </div>
         <p class="text-xs text-zinc-500">Over it, fewer games play at once. A game over its share finishes early with the shots it has; one still there a minute later goes back to the queue.</p>
+      </div>
+      <div class="col-span-2 space-y-1">
+        <span class="text-zinc-400">Games per Chrome</span>
+        <div class="flex items-center gap-3">
+          <label class="flex items-center gap-1.5"><input type="radio" bind:group={perAuto} value={true} /> Automatic (2)</label>
+          <label class="flex items-center gap-1.5"><input type="radio" bind:group={perAuto} value={false} /> Fixed</label>
+          {#if !perAuto}<input class="input w-16" type="number" min="1" max="4" bind:value={c.games_per_chrome} />{/if}
+        </div>
+        <p class="text-xs text-zinc-500">Games sharing a Chrome share its own memory (about 0.45 GB each): 2 per Chrome takes ~15% less with play as good; 4 takes ~20% less but games play slower. 1: each game in its own Chrome. Applies to games that start after saving.</p>
       </div>
     </div>
 

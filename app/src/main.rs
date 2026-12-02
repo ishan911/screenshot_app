@@ -56,6 +56,9 @@ struct Config {
     /// play in segments: the opening, then 3 later parts (on by default)
     #[serde(default = "yes")]
     segments: bool,
+    /// games per Chrome (None: automatic, 2)
+    #[serde(default)]
+    games_per_chrome: Option<usize>,
     /// Claude model for direct calls (None: claude-sonnet-5-5)
     #[serde(default)]
     claude_model: Option<String>,
@@ -115,6 +118,7 @@ impl App {
             curate: c.curate,
             keep_awake: c.keep_awake,
             segments: c.segments,
+            games_per_chrome: c.games_per_chrome,
             ..Default::default()
         }
     }
@@ -307,6 +311,7 @@ async fn start_runner(handle: &AppHandle, app: &App) -> Result<()> {
     })
     .await?;
     let browsers = chrome::Browsers::new(exe, app.dir.clone(), !settings.show);
+    browsers.set_per_chrome(settings.games_per_chrome.unwrap_or_else(chrome::Browsers::default_per_chrome));
     // the first worker's Chrome now: a launch problem shows on Start, not later
     browsers.for_slot(0).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -409,6 +414,8 @@ async fn save_config(app: State<'_, App>, config: Config) -> Result<(), String> 
     app.save(&inner.config).map_err(err)?;
     if let Some(r) = &inner.runner {
         *r.settings.lock().unwrap() = App::settings(&inner.config);
+        // games that start from now on
+        r.browsers.set_per_chrome(inner.config.games_per_chrome.unwrap_or_else(chrome::Browsers::default_per_chrome));
         if show_changed {
             r.browsers.place_all(inner.config.show).await;
         }

@@ -407,13 +407,17 @@ pub struct Browsers {
     exe: PathBuf,
     base: PathBuf,
     headless: bool,
-    per_chrome: usize,
+    /// read at each game's start: a change (Settings) applies to Chromes started after it
+    per_chrome: std::sync::atomic::AtomicUsize,
     hosts: tokio::sync::Mutex<Vec<Host>>,
 }
 
 struct Host {
     chrome: std::sync::Arc<ChromeHost>,
+    /// slot / per when it was launched: after a games-per-Chrome change, new games
+    /// join only Chromes of the new grouping
     group: usize,
+    per: usize,
     profile: PathBuf,
     /// slots between for_slot and close_slot on this Chrome
     users: std::collections::HashSet<usize>,
@@ -431,19 +435,29 @@ async fn end_hosts(gone: Vec<Host>) {
 }
 
 impl Browsers {
-    /// Games per Chrome from SCREENS_PER_CHROME (default 2; 1 = one Chrome per game).
-    pub fn new(exe: PathBuf, base: PathBuf, headless: bool) -> Self {
-        let per = std::env::var("SCREENS_PER_CHROME").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-        Browsers { exe, base, headless, per_chrome: per, hosts: Default::default() }.with_per_chrome(per)
+    /// Games per Chrome when not set: SCREENS_PER_CHROME, else 2 (the measured best).
+    pub fn default_per_chrome() -> usize {
+        std::env::var("SCREENS_PER_CHROME").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
     }
 
-    pub fn with_per_chrome(mut self, n: usize) -> Self {
-        self.per_chrome = n.clamp(1, 8);
+    pub fn new(exe: PathBuf, base: PathBuf, headless: bool) -> Self {
+        let b = Browsers { exe, base, headless, per_chrome: Default::default(), hosts: Default::default() };
+        b.set_per_chrome(Self::default_per_chrome());
+        b
+    }
+
+    pub fn with_per_chrome(self, n: usize) -> Self {
+        self.set_per_chrome(n);
         self
     }
 
+    /// Games per Chrome from now on (1..=8); games already playing stay where they are.
+    pub fn set_per_chrome(&self, n: usize) {
+        self.per_chrome.store(n.clamp(1, 8), std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn per_chrome(&self) -> usize {
-        self.per_chrome
+        self.per_chrome.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn headless(&self) -> bool {
@@ -453,7 +467,8 @@ impl Browsers {
     /// The Chrome for this slot's game, launched now if its group has none (or its
     /// Chrome died, or is draining). The slot uses it until `close_slot`.
     pub async fn for_slot(&self, slot: usize) -> Result<std::sync::Arc<ChromeHost>> {
-        let group = slot / self.per_chrome;
+        let per = self.per_chrome();
+        let group = slot / per;
         let mut hosts = self.hosts.lock().await;
         let mut gone = Vec::new();
         // dead Chromes go (their games fail and go back to the queue)
@@ -471,9 +486,9 @@ impl Browsers {
         if let Some(h) = hosts.iter().find(|h| h.users.contains(&slot)) {
             return Ok(h.chrome.clone());
         }
-        let drained_before = hosts.iter().any(|h| h.group == group && h.draining);
-        if let Some(h) = hosts.iter_mut().find(|h| h.group == group && !h.draining) {
-            if h.chrome.played() >= SHARED_GAMES && !drained_before && self.per_chrome > 1 {
+        let drained_before = hosts.iter().any(|h| h.group == group && h.per == per && h.draining);
+        if let Some(h) = hosts.iter_mut().find(|h| h.group == group && h.per == per && !h.draining) {
+            if h.chrome.played() >= SHARED_GAMES && !drained_before && per > 1 {
                 h.draining = true;
             } else {
                 h.users.insert(slot);
@@ -489,8 +504,14 @@ impl Browsers {
                 i += 1;
             }
         }
-        let names = [format!("profile-{group}"), format!("profile-{group}b")];
-        let name = names.iter().find(|n| !hosts.iter().any(|h| h.profile.ends_with(n.as_str()))).unwrap_or(&names[0]);
+        // a profile no running Chrome holds (launch ends any Chrome left on its profile);
+        // after a games-per-Chrome change, groups can hold both of theirs
+        let taken = |n: &str| hosts.iter().any(|h| h.profile.ends_with(n));
+        let name = [format!("profile-{group}"), format!("profile-{group}b")]
+            .into_iter()
+            .chain((2..).map(|i| format!("profile-{group}-{i}")))
+            .find(|n| !taken(n))
+            .unwrap_or_default();
         let profile = self.base.join(name);
         let launched = ChromeHost::launch(&self.exe, &profile, self.headless).await;
         let chrome = match launched {
@@ -501,7 +522,7 @@ impl Browsers {
                 return Err(e);
             }
         };
-        hosts.push(Host { chrome: chrome.clone(), group, profile, users: [slot].into_iter().collect(), draining: false });
+        hosts.push(Host { chrome: chrome.clone(), group, per, profile, users: [slot].into_iter().collect(), draining: false });
         drop(hosts);
         end_hosts(gone).await;
         Ok(chrome)
@@ -621,6 +642,26 @@ mod pool_tests {
         b.close_slot(2).await;
         drop(h2);
         assert_eq!(b.count().await, 0);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A games-per-Chrome change while games play: new games take the new grouping, and a
+    /// group whose profile a running Chrome holds takes another (launch ends any Chrome
+    /// left on its profile, so reusing it would end the games in it).
+    #[tokio::test]
+    #[ignore]
+    async fn pool_change_per_chrome_live() {
+        let exe = PathBuf::from(std::env::var("SCREENS_CHROME_EXE").expect("SCREENS_CHROME_EXE"));
+        let base = std::env::temp_dir().join(format!("pool-live-{}", std::process::id()));
+        let b = Browsers::new(exe, base.clone(), true).with_per_chrome(2);
+        let g1 = b.for_slot(2).await.unwrap(); // group 1: profile-1
+        b.set_per_chrome(1);
+        let s1 = b.for_slot(1).await.unwrap(); // now group 1 too, but profile-1 is held
+        assert_ne!(g1.pid, s1.pid);
+        assert!(g1.alive(), "the running Chrome was not ended by the new launch");
+        assert_eq!(b.count().await, 2);
+        drop((g1, s1));
+        b.shutdown_all().await;
         let _ = std::fs::remove_dir_all(base);
     }
 

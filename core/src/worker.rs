@@ -47,6 +47,8 @@ pub struct Settings {
     pub keep_awake: bool,
     /// play in segments: the opening, then 3 later parts (player/segments.rs)
     pub segments: bool,
+    /// worker slots per Chrome (chrome::Browsers); None: Browsers::default_per_chrome (2)
+    pub games_per_chrome: Option<usize>,
     /// this machine's own Jev / Anthropic keys (keychain): direct calls when set
     #[serde(skip)]
     pub ai_keys: crate::ai_client::Keys,
@@ -72,6 +74,7 @@ impl Default for Settings {
             curate: true,
             keep_awake: true,
             segments: true,
+            games_per_chrome: None,
             ai_keys: Default::default(),
         }
     }

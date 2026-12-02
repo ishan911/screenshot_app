@@ -20,6 +20,7 @@ export type Config = {
   curate: boolean
   keep_awake: boolean
   segments: boolean
+  games_per_chrome: number | null
   claude_model: string | null
 }
 
