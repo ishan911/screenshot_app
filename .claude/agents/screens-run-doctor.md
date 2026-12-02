@@ -39,7 +39,7 @@ Gather, for the main thread:
 - the last 20 log lines before the stop
 - which driver was active (`[renpy]`, `[rpgm]`, `[dom]`, `[hover]`, `[jev]`, `[claude]`)
 
-Then point at the likely file in `screens-app/core/src/` (player/renpy.rs, rpgm.rs, dom.rs, generic.rs, health.rs, monitor.rs, worker.rs, ai.rs).
+Then point at the likely file in `core/src/` (player/renpy.rs, rpgm.rs, dom.rs, generic.rs, health.rs, monitor.rs, worker.rs, ai.rs).
 
 ## Report (short)
 Cause (one line), evidence (the log lines, at most 5), fix (what to do and where). No speculation beyond the evidence.

@@ -60,10 +60,10 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 - **screens-bench**: after player, Chrome or worker changes.
 - **screens-run-doctor**: a pasted app log / run that didn't play.
 - **screens-release**: build DMG / installer + updater manifest.
-- **bsfg-verify**: before every commit.
+- Before every commit (bsfg's `bsfg-verify` agent did this there): `cargo test --release -p screens-core --lib`, `cd ui && npx svelte-check --tsconfig ./tsconfig.app.json` when `ui/` changed, and the map below.
 
 ## Keep this map true
 
 Added, removed, renamed or split a file under `core/src`, `app/src` or `ui/src/lib`?
-Update the table above in the same commit (bsfg-verify flags it). Ported from Python?
+Update the table above in the same commit. Ported from Python?
 Update `PORTED.md`.
