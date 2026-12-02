@@ -4,5 +4,5 @@
 /app/gen/
 /app/icons/android/
 /app/icons/ios/
-/bench/eval/.venv/
+/bench/eval/
 .DS_Store
