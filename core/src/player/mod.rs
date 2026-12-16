@@ -750,6 +750,10 @@ pub const RENPY_CACHE_MB: u32 = 64;
                 self.say("[seg] skip over: shooting");
             }
         }
+        // a Ren'Py web build draws a blocky stand-in until an image has downloaded
+        if self.engine == "renpy" && self.bridge {
+            self.renpy_downloads().await;
+        }
         // the art without the game's UI: dialogue box, quick menu, HUD (put back after)
         let hidden = self.hide_ui().await?;
         let clip = if self.engine == "rpgm" { self.canvas_clip().await } else { None };

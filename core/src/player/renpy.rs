@@ -87,7 +87,40 @@ fn strs(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// Images a Ren'Py web build is still downloading. Until one arrives Ren'Py draws a
+/// blocky low-res stand-in in its place (Altered Destiny: whole shots pixelated, or half
+/// of one, in the gallery); an item leaves the queue once the real image is in.
+pub const RENPY_PENDING: &str = "import renpy\nw = getattr(renpy, 'webloader', None)\nq = getattr(w, 'queue', None) if w is not None else None\nresult = len(q) if q is not None else 0";
+
+/// Longest wait for those downloads before a shot, ms.
+pub const DOWNLOAD_WAIT_MS: u64 = 4000;
+
 impl Session {
+    /// Before a shot: until the web build's image downloads are in (at most
+    /// DOWNLOAD_WAIT_MS), then two drawn frames. Whether it had to wait.
+    pub async fn renpy_downloads(&mut self) -> bool {
+        let t0 = now();
+        let end = t0 + Duration::from_millis(DOWNLOAD_WAIT_MS);
+        let mut waited = false;
+        loop {
+            let n = self.rpy(RENPY_PENDING, 2000).await.and_then(|v| v.as_u64()).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            if now() >= end {
+                self.say(format!("[shot] {n} image(s) still downloading after {} s: shot anyway", DOWNLOAD_WAIT_MS / 1000));
+                break;
+            }
+            waited = true;
+            ms(150).await;
+        }
+        if waited {
+            let _ = self.eval(crate::js::TWO_FRAMES_JS).await;
+            self.say(format!("[shot] waited {} ms for images still downloading", t0.elapsed().as_millis()));
+        }
+        waited
+    }
+
     pub async fn rpy(&mut self, code: &str, timeout_ms: u64) -> Option<Value> {
         if !self.bridge {
             return None;

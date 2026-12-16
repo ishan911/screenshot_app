@@ -218,7 +218,8 @@ async fn main() -> Result<()> {
                 let token = std::env::var("SCREENS_TOKEN").map_err(|_| anyhow::anyhow!("--curate needs SCREENS_TOKEN"))?;
                 let ai = screens_core::ai_client::AiClient::new(Api::new(&server, &token)?, Default::default());
                 let settings = worker::Settings { keep: *keep, ..Default::default() };
-                let (picked, note) = worker::choose_gallery(&session, &vision, &ai, &settings, None, &game, &log).await;
+                let (mut picked, note) = worker::choose_gallery(&session, &vision, &ai, &settings, None, &game, &log).await;
+                screens_core::border::crop_picks(&session.strip, &mut picked, &log);
                 let dir = out.join("picked");
                 std::fs::create_dir_all(&dir)?;
                 for (i, (jpeg, alt)) in picked.iter().enumerate() {
@@ -238,8 +239,11 @@ async fn main() -> Result<()> {
                 std::fs::write(dir.join("index.json"), serde_json::to_string_pretty(&index)?)?;
             }
             let picked = session.strip.pick_best(*keep as usize);
-            for (i, k) in picked.iter().enumerate() {
-                std::fs::write(out.join(format!("{:02}-s{:.0}.jpg", i + 1, k.frame.score)), k.full()?)?;
+            // as the upload: the game's own frame cut off
+            let mut files: Vec<(Vec<u8>, Option<String>)> = picked.iter().map(|k| k.full().map(|j| (j, None))).collect::<std::io::Result<_>>()?;
+            screens_core::border::crop_picks(&session.strip, &mut files, &log);
+            for (i, (k, (jpeg, _))) in picked.iter().zip(&files).enumerate() {
+                std::fs::write(out.join(format!("{:02}-s{:.0}.jpg", i + 1, k.frame.score)), jpeg)?;
             }
             println!("RESULT {} kept {} of {} distinct; errors {}", serde_json::to_string(&outcome)?, picked.len(), session.strip.shots.len(), monitor.errors().len());
             // the commonest errors, for a run that went wrong

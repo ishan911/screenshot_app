@@ -8,6 +8,7 @@ pub mod ai;
 pub mod ai_client;
 pub mod api;
 pub mod awake;
+pub mod border;
 pub mod chrome;
 pub mod curate;
 pub mod health;

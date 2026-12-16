@@ -26,6 +26,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | Stuck / loop detection | `player/state.rs` | | |
 | Run segments: the opening, then later parts after a skip stretch (pure, tested) | `player/segments.rs`, `Session::play_segments` in `player/mod.rs` | | screens-jev-rules.md G "Segments" |
 | Which frames are kept / dupes | `player/strip.rs` | `choose_best`, `same_place` | |
+| The game's own frame around inset art, cut off the picks before upload (pure, tested) | `border.rs` (`crop_picks`) | | screens-jev-rules.md G "The game's own frame" |
 | Frame stats, reject, score, fingerprint (change both sides) | `shots.rs` | `screens.py` image checks (`frame_stats` … `score`) | |
 | OCR (text-heavy, error on frame) | `ocr.rs` | `text_heavy`, `error_on_frame` | |
 | Jev / Claude look, play memory, doctor, namer | `ai.rs` (`look`, `act`, `remember`, `doctor`, `review_shots`) | `jev.py`, `navigator.py`, `doctor.py`, `namer.py`, `Session.remember/recall` | browser-screens.md AI sections |

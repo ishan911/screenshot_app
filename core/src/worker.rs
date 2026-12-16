@@ -981,6 +981,8 @@ impl Runner {
             }
         }
         phase("uploading");
+        // the game's own frame around its art (an inset picture) is not part of a shot
+        crate::border::crop_picks(&session.strip, &mut picked, &tee);
         let total = picked.len();
         // a larger gallery is replaced when its good, distinct shots are fewer than ours
         // (spec/screens-jev-rules.md K)
