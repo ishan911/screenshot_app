@@ -71,7 +71,7 @@ pub struct Candidate {
     /// Claude says a face fills the frame (framing close-up; it over-calls: 43% precision,
     /// 86% recall, so used for the penalty and the close-up cap only)
     pub close_up: bool,
-    /// local aesthetic / technical score, 0..1
+    /// how well lit, 0..1 (`exposure`)
     pub art: f32,
     /// the engine says it is a CG (full-screen art)
     pub cg: bool,
@@ -91,6 +91,19 @@ pub struct Candidate {
 /// gallery is not all opening. Below the new-framing bonus (0.10): it breaks near-ties,
 /// a clearly better opening shot still wins.
 pub const SEG_BONUS: f32 = 0.08;
+
+/// How well lit a frame is, 0..1: dark or flat frames low. Measured on the 201
+/// labelled eval shots: AUC 0.89 against the owner's "good lighting"; the frame's
+/// technical score it replaces (colour + edge detail + contrast) ranked good gallery
+/// shots below the rest (AUC 0.43: a dialogue box's text and a pixelated stand-in are
+/// all edges).
+pub fn exposure(st: &crate::shots::Stats) -> f32 {
+    ((st.brightness - 40.0) / 60.0).clamp(0.0, 1.0) * (st.contrast / 50.0).min(1.0)
+}
+
+/// Body tags with no face in view: a crop of a body part, not a picture of a woman
+/// (870 of Sonnet's 6,018 left-out reasons, Nov 17 - Dec 3).
+pub const FACELESS_BODY: f32 = 0.15;
 
 /// A shot flagged as possibly a child stays flagged unless the second look
 /// (curate::child_check) answered "not a child"; no answer keeps it out.
@@ -152,6 +165,13 @@ pub fn score(c: &Candidate) -> f32 {
     }
     if c.close_up && c.kind != "cg" {
         s -= 0.15;
+    }
+    // tight framings only: a full-body or group CG with the face small is a good shot
+    // (22 of the 26 eval shots with body tags and no clear face were; framed close-up,
+    // portrait or upper body: 1)
+    let tight = matches!(c.framing, Some(Framing::CloseUp | Framing::Portrait | Framing::UpperBody));
+    if c.rated && tight && body_n >= 2 && !tag(c, "face_clearly_visible") {
+        s -= FACELESS_BODY;
     }
     if c.blurry {
         s -= 0.20;
@@ -467,6 +487,30 @@ mod tests {
             tags: tags.iter().map(|t| (t.to_string(), true)).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_body_crop_without_a_face_ranks_below_the_same_with_one() {
+        let mut c = Candidate { rated: true, women: 1, local_woman: true, clean: true, framing: Some(Framing::UpperBody), ..Default::default() };
+        for t in ["breasts", "cleavage"] {
+            c.tags.insert(t.into(), true);
+        }
+        let faceless = score(&c);
+        c.tags.insert("face_clearly_visible".into(), true);
+        assert!(score(&c) - faceless > FACELESS_BODY, "{} vs {faceless}", score(&c));
+        // the same tags on a full-body shot: no penalty
+        c.framing = Some(Framing::FullBody);
+        let full_with_face = score(&c);
+        c.tags.insert("face_clearly_visible".into(), false);
+        assert!(full_with_face - score(&c) < FACELESS_BODY);
+    }
+
+    #[test]
+    fn exposure_is_low_for_dark_or_flat_frames() {
+        let st = |b: f32, c: f32| crate::shots::Stats { brightness: b, contrast: c, colour: 0.0, detail: 0.0, flat: 0.0 };
+        assert!(exposure(&st(25.0, 40.0)) == 0.0);
+        assert!(exposure(&st(110.0, 10.0)) < 0.3);
+        assert!(exposure(&st(110.0, 60.0)) == 1.0);
     }
 
     #[test]

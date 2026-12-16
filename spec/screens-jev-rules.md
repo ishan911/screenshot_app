@@ -119,6 +119,9 @@ If its last action did nothing, it must try something different.
   - nothing new at all for 240 s, whatever was kept (a run once clicked a gallery's tabs for its whole time)
   - at the time limit, or when the content ends
 - **Segments** (`player/segments.rs`, setting "Play later parts too", on by default): a run is the opening (40% of the play time and of the 120 candidates), then 3 later parts (20% each). Each later part first plays on **without shots** for 60% of its time (skip stretch: no grabs, so the game moves faster and further), then shoots. Times are split again from what is left when a part ends early.
+  - **Ren'Py skip stretches use the engine's own skip mode** (`Session::renpy_skip`, with the bridge): "slow" skip (each line drawn; "fast" skip kept Ren'Py too busy to answer the bridge, which then went silent), unseen text and past choices skipped, games that turn skipping off get it back, in chunks of at most 20 s. It stops at menus and at pauses or screens of the game's own; the play loop takes its usual step there, then skipping starts again. Before 2026-12-16 a skip stretch was plain play with the shots off: 2,410 of 4,329 stretches reached no line, the rest a median 36 lines (The Awakening, one stretch now: 110 statements in 4 s). Skip mode is turned off before any shot. A game where it moves nothing 5 times in a row plays plainly in its skip stretches.
+- **Choices into the scene first:** a choice or free-roam button whose words retreat (back, return, leave, cancel, exit, later, no...) is tried only after the others (`renpy::retreats`; Nov 16 - Dec 15 the first untried option went first: Back 1,222 times, Return 598, Leave 404).
+- **Pixelated frames are dropped** (`shots::blockiness` >= 0.65, in the strip): a web build's low-res stand-in for an image still downloading. Stand-ins measure 0.74-0.86, real frames at most 0.50 (201 eval shots).
   - The opening runs on until its first new shot plus 30 s, never past 60% of the run; no shot at all: the empty stop ends the run.
   - A part ends at its time, at its share of the candidates, or dry; play then goes on in the next part. Only the last part's stops end the run, and only it gets the 4 extra minutes. Any other stop (game error, loop, unresponsive, stopped) ends the run in any part.
   - Choices saved in an earlier part are dropped at the start of a later one (backtracking would play that part again). A skip stretch ends early when play had to be got going again (a backtrack, or the tester moved it on): that is new ground, so it is shot (House Chores: a backtrack's branch went by unshot). In a skip stretch the dry stop and the "no new shot" AI hand-over do not count.
@@ -204,7 +207,7 @@ Artwork and CGs rank above ordinary dialogue shots. Matching many similar tags d
 | woman present | 0.30 | 1 if a woman is in the shot, +0.1 per extra woman (max 2); not a count of face, portrait or close-up tags |
 | visual quality | 0.20 | the share of: face clearly visible, sharp, high-res (the precise ones) |
 | body | 0.15 | breasts, large breasts, cleavage, buttocks, hips, thighs, nude, bikini: capped at 3; nude female or large breasts fills it alone |
-| art score | 0.15 | the frame's technical score (colour, detail, contrast), 0-1 (no aesthetic model: none was needed to meet the targets) |
+| lighting | 0.15 | `select::exposure`: brightness and contrast, 0-1; dark or flat frames low (AUC 0.89 against the owner's good-lighting label). It replaced the frame's technical score (colour, edge detail, contrast), which ranked good gallery shots below the rest (AUC 0.43 on the 201 eval shots: a dialogue box's text and pixelation are all edges) |
 | explicit | 0.25 | 1 for a sex act (Claude's `sex_act` tag), 0.6 for nude female, 0 otherwise: an adult catalogue prefers explicit shots; Claude's final pick is told the same, and the cover may be explicit |
 
 **Kind of shot**
@@ -216,6 +219,8 @@ Artwork and CGs rank above ordinary dialogue shots. Matching many similar tags d
 | gameplay or location with a woman | 0 |
 | dialogue frame without a box | −0.10 |
 | dialogue box visible | −0.40 more |
+
+**Body crop penalty:** −0.15 (`select::FACELESS_BODY`) for 2 or more body tags with no clearly visible face, framed close-up, portrait or upper body (870 of Sonnet's left-out reasons were such crops; on full-body and group CGs a small face is fine: 22 of the 26 eval shots with body tags and no clear face were good ones).
 
 **Close-up penalty:** −0.15 when Claude calls the framing a close-up and the shot isn't a CG. (The person detector's box is the whole body, not the face: no use for this. Claude over-calls close-ups, 43% precision / 86% recall, which only makes the cap stricter.)
 

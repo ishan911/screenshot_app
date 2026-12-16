@@ -1165,7 +1165,7 @@ pub async fn judge_gallery(
             let img = image::load_from_memory(&bytes).ok()?;
             let img = if img.width() > 1280 { img.resize(1280, 1280, image::imageops::FilterType::Triangle) } else { img };
             let a = v.analyze(&img).ok();
-            let art = (crate::shots::Frame::of(&img).score / 100.0).clamp(0.0, 1.0);
+            let art = select::exposure(&crate::shots::Frame::of(&img).stats);
             Some((img, a, art))
         })
         .await
@@ -1380,7 +1380,7 @@ pub async fn choose_gallery(
                 local_woman: a.map(|a| a.woman).unwrap_or(r.map(|r| r.women >= 1).unwrap_or(false)),
                 local_child: select::still_child(local_child(i), child[i]),
                 close_up: r.map(|r| r.framing == "close-up").unwrap_or(false),
-                art: (k.frame.score / 100.0).clamp(0.0, 1.0),
+                art: select::exposure(&k.frame.stats),
                 cg: k.cg,
                 clean: k.clean,
                 blurry: false,

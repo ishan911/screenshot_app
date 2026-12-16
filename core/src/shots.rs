@@ -233,6 +233,47 @@ pub fn shifted_diff(a: &[f32], b: &[f32]) -> f32 {
     best
 }
 
+/// App only (no screens.py counterpart): how blocky a frame is, 0..1. A Ren'Py web
+/// build draws a low-res stand-in, scaled up in blocks, until an image has downloaded;
+/// its edges then sit on a few block-boundary columns and rows. The share of the
+/// horizontal (vertical) change in the busiest 10% of columns (rows), the smaller of
+/// the two. Measured: stand-ins 0.74-0.86 (run 3383, 9 frames); real frames at most
+/// 0.38 there and 0.50 over the 201 labelled eval shots.
+pub fn blockiness(img: &DynamicImage) -> f32 {
+    let g = luma(img);
+    let (w, h) = g.dimensions();
+    if w < 20 || h < 20 {
+        return 0.0;
+    }
+    let (w, h) = (w as usize, h as usize);
+    let px = g.as_raw();
+    let mut cols = vec![0u64; w - 1];
+    let mut rows = vec![0u64; h - 1];
+    for y in 0..h {
+        let r = &px[y * w..(y + 1) * w];
+        for x in 0..w - 1 {
+            cols[x] += r[x].abs_diff(r[x + 1]) as u64;
+        }
+        if y + 1 < h {
+            let n = &px[(y + 1) * w..(y + 2) * w];
+            rows[y] = r.iter().zip(n).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+        }
+    }
+    let conc = |mut v: Vec<u64>| {
+        let total: u64 = v.iter().sum();
+        if total == 0 {
+            return 0.0;
+        }
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        let k = (v.len() / 10).max(1);
+        v[..k].iter().sum::<u64>() as f32 / total as f32
+    };
+    conc(cols).min(conc(rows))
+}
+
+/// Blocky enough to be a stand-in, not the picture (see blockiness).
+pub const BLOCKY: f32 = 0.65;
+
 /// A new frame against the ones already kept: its reject reason, "duplicate", or
 /// None when it earns a place. The shifted test only where whole-frame duplicates
 /// use the loose limit (not HTML: its pages share a layout).
@@ -291,6 +332,15 @@ mod tests {
         let a = shift_thumb(&DynamicImage::ImageRgb8(base.clone()));
         let b = shift_thumb(&moved);
         assert!(shifted_diff(&a, &b) < SHIFT_LIMIT);
+    }
+
+    #[test]
+    fn a_blocky_stand_in_is_told_from_a_busy_frame() {
+        // the picture at 1/40 scale, blown up in blocks: what a Ren'Py web stand-in is
+        let small = noise(3).resize_exact(32, 18, FilterType::Triangle);
+        let blocky = small.resize_exact(1280, 720, FilterType::Nearest);
+        assert!(blockiness(&blocky) > BLOCKY, "{}", blockiness(&blocky));
+        assert!(blockiness(&noise(3)) < 0.3, "{}", blockiness(&noise(3)));
     }
 
     #[test]

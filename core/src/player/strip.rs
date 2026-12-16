@@ -173,6 +173,13 @@ impl Strip {
             log(format!("  frame: {r} ({facts})"));
             return verdict;
         }
+        // a web build's low-res stand-in for an image still downloading: not the picture
+        let blocky = shots::blockiness(&grab.image);
+        if blocky >= shots::BLOCKY {
+            log(format!("  frame: pixelated ({facts}, blocky {blocky:.2})"));
+            verdict.usable = false;
+            return verdict;
+        }
         if let Some(why) = self.same_place(&meta) {
             log(format!("  frame: {why} (RPG Maker map, {facts})"));
             return verdict;

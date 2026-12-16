@@ -87,6 +87,52 @@ fn strs(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// Ren'Py's own skip mode, unseen text and past choices too (a skip stretch of a later
+/// segment: it was normal play with the shots off and reached 36 lines a stretch, the
+/// median; skip mode runs the story at the engine's speed and stops at menus). Games
+/// that turn skipping off for themselves get it back. The seen-statement count measures
+/// how far it went.
+pub(crate) const RENPY_SKIP_ON: &str = r#"
+import renpy
+p = renpy.store._preferences
+p.skip_unseen = True
+p.skip_after_choices = True
+renpy.config.allow_skipping = True
+renpy.store._skipping = True
+renpy.config.skipping = "slow"
+renpy.exports.restart_interaction()
+result = len(renpy.game.persistent._seen_ever)
+"#;
+
+/// [skipping still on, seen statements, why it may have stopped]
+pub(crate) const RENPY_SKIP_STATE: &str = r#"
+import renpy
+p = renpy.game.preferences
+why = "screens:" + ",".join([n for n in ("say", "nvl", "choice", "input", "confirm") if renpy.exports.get_screen(n) is not None])
+why = why + " skip_unseen=" + str(p.skip_unseen) + " _skipping=" + str(getattr(renpy.store, "_skipping", None)) + " allow=" + str(renpy.config.allow_skipping) + " seen_now=" + str(renpy.exports.is_seen(ever=True))
+result = [bool(renpy.config.skipping), len(renpy.game.persistent._seen_ever), why]
+"#;
+
+pub(crate) const RENPY_SKIP_OFF: &str = r#"
+import renpy
+renpy.config.skipping = None
+renpy.exports.restart_interaction()
+result = True
+"#;
+
+/// A skip chunk ends after this long, so the play loop looks at the game again.
+const SKIP_CHUNK_SECS: u64 = 20;
+
+/// Choices that lead out of the scene rather than into it ("Back" was picked 1,222
+/// times, "Return" 598, "Leave" 404 in Nov 16 - Dec 15, the first untried option going
+/// first): tried after the others.
+const RETREAT_WORDS: &[&str] = &["back", "return", "leave", "cancel", "exit", "nevermind", "never", "later", "close", "quit", "no"];
+
+/// A choice or button that retreats (see RETREAT_WORDS).
+pub(crate) fn retreats(text: &str) -> bool {
+    words(&strip_tags(text)).iter().any(|w| RETREAT_WORDS.contains(&w.as_str()))
+}
+
 /// Images a Ren'Py web build is still downloading. Until one arrives Ren'Py draws a
 /// blocky low-res stand-in in its place (Altered Destiny: whole shots pixelated, or half
 /// of one, in the gallery); an item leaves the queue once the real image is in.
@@ -96,6 +142,61 @@ pub const RENPY_PENDING: &str = "import renpy\nw = getattr(renpy, 'webloader', N
 pub const DOWNLOAD_WAIT_MS: u64 = 4000;
 
 impl Session {
+    /// In a skip stretch: Ren'Py's own skip mode until it stops (a menu or a screen that
+    /// needs us), makes no progress, the stretch ends, or SKIP_CHUNK_SECS. Whether it
+    /// got anywhere; the play loop answers what stopped it.
+    pub async fn renpy_skip(&mut self) -> R<bool> {
+        // only over dialogue: at a choice or a screen of the game's own it stops at once
+        // (each try cost ~2 s there), and the play loop's own step is what moves it on
+        if !self.renpy_dialogue_up().await {
+            return Ok(false);
+        }
+        let Some(from) = self.rpy(RENPY_SKIP_ON, 3000).await.and_then(|v| v.as_u64()) else { return Ok(false) };
+        self.rp_skipping = true;
+        let (t0, mut seen, mut still) = (now(), from, 0);
+        while self.skipping() && t0.elapsed().as_secs() < SKIP_CHUNK_SECS {
+            self.check_time()?;
+            ms(400).await;
+            let Some(Value::Array(v)) = self.rpy(RENPY_SKIP_STATE, 3000).await else { break };
+            let (on, n) = (v.first().and_then(Value::as_bool).unwrap_or(false), v.get(1).and_then(Value::as_u64).unwrap_or(seen));
+            if n > seen {
+                seen = n;
+                still = 0;
+                self.moved = now();
+                self.new_at = now();
+                self.last_progress = now();
+                self.tick();
+            } else {
+                still += 1;
+            }
+            if !on || still >= 5 {
+                let why = v.get(2).and_then(Value::as_str).unwrap_or("").to_string();
+                self.say(format!("[skip] stopped ({}): {why}", if on { "no progress" } else { "skipping off" }));
+                break;
+            }
+        }
+        let gained = seen - from;
+        self.skipped += gained;
+        if gained > 0 {
+            self.rp_skip_fails = 0;
+            self.say(format!("[skip] Ren'Py skip: {gained} statements in {}s", t0.elapsed().as_secs()));
+        } else {
+            self.rp_skip_fails += 1;
+            if self.rp_skip_fails >= 5 {
+                self.say("[skip] Ren'Py's skip moves nothing in this game: plain play in the skip stretches");
+            }
+        }
+        Ok(gained > 0)
+    }
+
+    /// Ren'Py's skip mode off (before a shot: a skipping screen never settles).
+    pub async fn renpy_skip_off(&mut self) {
+        if self.rp_skipping {
+            self.rp_skipping = false;
+            let _ = self.rpy(RENPY_SKIP_OFF, 3000).await;
+        }
+    }
+
     /// Before a shot: until the web build's image downloads are in (at most
     /// DOWNLOAD_WAIT_MS), then two drawn frames. Whether it had to wait.
     pub async fn renpy_downloads(&mut self) -> bool {
@@ -210,6 +311,10 @@ impl Session {
             if ok.is_empty() {
                 return None; // only HUD buttons: none is the way on
             }
+            // a free-roam screen's Back / Return goes round, not on
+            if ok.iter().any(|f| !retreats(&f.text)) {
+                ok.retain(|f| !retreats(&f.text));
+            }
             let story: Vec<&Focus> = ok.iter().copied().filter(|f| f.actions.iter().any(|a| story_a.contains(&a.as_str()))).collect();
             if !story.is_empty() {
                 ok = story;
@@ -250,7 +355,13 @@ impl Session {
             let key = serde_json::to_string(&k).unwrap();
             self.checkpoint(key.clone(), ch.len()).await;
             let tried = self.ch_tried.entry(key).or_default();
-            let pick = ch.iter().find(|f| !tried.contains(&f.text)).cloned().unwrap_or_else(|| ch[self.picks % ch.len()].clone());
+            // into the scene first: Back / Return / Leave only once the rest were tried
+            let pick = ch
+                .iter()
+                .find(|f| !tried.contains(&f.text) && !retreats(&f.text))
+                .or_else(|| ch.iter().find(|f| !tried.contains(&f.text)))
+                .cloned()
+                .unwrap_or_else(|| ch[self.picks % ch.len()].clone());
             tried.insert(pick.text.clone());
             self.click_focus(&pick, "choice").await?;
             return Ok("choice");

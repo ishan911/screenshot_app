@@ -150,6 +150,11 @@ pub struct Session {
     idle_moves: u32,
     fast_set: bool,
     pub fast_on: bool,
+    /// Ren'Py's skip mode is on (renpy_skip), and how many tries in a row moved nothing
+    rp_skipping: bool,
+    rp_skip_fails: u32,
+    /// statements Ren'Py's skip went past
+    pub skipped: u64,
     // checkpoints
     cps: Vec<Checkpoint>,
     cp_keys: HashSet<String>,
@@ -304,6 +309,9 @@ impl Session {
             idle_moves: 0,
             fast_set: false,
             fast_on: false,
+            rp_skipping: false,
+            rp_skip_fails: 0,
+            skipped: 0,
             cps: Vec::new(),
             cp_keys: HashSet::new(),
             backtracks: 0,
@@ -750,6 +758,7 @@ pub const RENPY_CACHE_MB: u32 = 64;
                 self.say("[seg] skip over: shooting");
             }
         }
+        self.renpy_skip_off().await;
         // a Ren'Py web build draws a blocky stand-in until an image has downloaded
         if self.engine == "renpy" && self.bridge {
             self.renpy_downloads().await;
@@ -1142,6 +1151,14 @@ pub const RENPY_CACHE_MB: u32 = 64;
             if attempts > shots * 3 {
                 break;
             }
+            // a skip stretch on Ren'Py: the engine's own skip mode, not lines one by one
+            if self.skipping() && self.engine == "renpy" && self.bridge && self.rp_skip_fails < 5 {
+                if self.renpy_skip().await? {
+                    continue;
+                }
+            } else {
+                self.renpy_skip_off().await;
+            }
             if self.dialogue_up().await {
                 let went = if self.engine == "rpgm" {
                     self.burst_engine(120).await?
@@ -1279,10 +1296,11 @@ pub const RENPY_CACHE_MB: u32 = 64;
         };
         let secs = t0.elapsed().as_secs();
         self.say(format!(
-            "[play] ended ({reason}): {} new shots, {} frames, {} lines, {secs}s, screenshot {} ms avg",
+            "[play] ended ({reason}): {} new shots, {} frames, {} lines, {} skipped, {secs}s, screenshot {} ms avg",
             self.distinct,
             self.files,
             self.lines,
+            self.skipped,
             self.tab.grab_mean_ms()
         ));
         let outcome = self.outcome.unwrap_or(match reason.as_str() {
