@@ -61,9 +61,16 @@
   }
 </script>
 
-<div class="fixed inset-0 z-30 grid place-items-center bg-black/60" role="presentation">
-  <div class="w-[520px] rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
-    <h2 class="mb-4 text-lg font-semibold">Settings</h2>
+<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+
+<div class="fixed inset-0 z-30 flex items-center justify-center overflow-hidden bg-black/60 p-4" role="presentation">
+  <div class="flex max-h-[calc(100vh-2rem)] w-[520px] max-w-full flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
+    <div class="flex items-center border-b border-zinc-800 px-6 py-4">
+      <h2 class="text-lg font-semibold">Settings</h2>
+      <button class="btn-ghost ml-auto px-2" title="Close without saving (Esc)" aria-label="Close" onclick={onclose}>✕</button>
+    </div>
+
+    <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-2 pt-4">
 
     <div class="grid grid-cols-2 gap-4 text-sm">
       <label class="space-y-1">
@@ -163,7 +170,9 @@
       <button class="btn-ghost mt-2" onclick={() => call('open_logs')}>Open log folder</button>
     </details>
 
-    <div class="mt-6 flex items-center gap-2 border-t border-zinc-800 pt-4">
+    </div>
+
+    <div class="flex items-center gap-2 border-t border-zinc-800 px-6 py-4">
       <span class="text-xs text-zinc-500">{c.server} · {c.user ?? ''}</span>
       <button class="btn-ghost ml-auto" onclick={disconnect}>Disconnect</button>
       <button class="btn-ghost" onclick={onclose}>Cancel</button>
