@@ -215,9 +215,15 @@ pub fn crop_picks(strip: &Strip, picks: &mut [(Vec<u8>, Option<String>)], log: &
         .map(|k| image::load_from_memory(&k.preview).map(|i| small_of(&i)).unwrap_or_default())
         .collect();
     let mut cut = 0;
+    // the picks cut, by the box: (box, the pick's grey before the cut)
+    let mut boxes: Vec<([u32; 4], GrayImage)> = Vec::new();
+    let mut left: Vec<usize> = Vec::new();
     for (n, (jpeg, _)) in picks.iter_mut().enumerate() {
         let Ok(img) = image::load_from_memory(jpeg) else { continue };
-        let Some(c) = coarse(&small_of(&img), &others) else { continue };
+        let Some(c) = coarse(&small_of(&img), &others) else {
+            left.push(n);
+            continue;
+        };
         // a few of the frames that agree, at full size (the earliest: on disk already)
         let supports: Vec<GrayImage> = c
             .support
@@ -227,9 +233,43 @@ pub fn crop_picks(strip: &Strip, picks: &mut [(Vec<u8>, Option<String>)], log: &
             .filter_map(|j| image::load_from_memory(&j).ok())
             .map(|i| i.to_luma8())
             .collect();
-        let Some(r) = refine(&img.to_luma8(), &supports, &c) else { continue };
+        let grey = img.to_luma8();
+        let Some(r) = refine(&grey, &supports, &c) else {
+            left.push(n);
+            continue;
+        };
         if let Some(out) = crop_jpeg(&img, r) {
             log(format!("[border] pick {}: the game's frame cut off, {}x{} at {},{} of {}x{}", n + 1, r[2], r[3], r[0], r[1], img.width(), img.height()));
+            *jpeg = out;
+            cut += 1;
+            boxes.push((r, grey));
+        }
+    }
+    // a pick the search missed (too few of the run's frames agreed with it) whose band
+    // is the same pixels as a cut pick's frame: the same frame, the same cut
+    if let Some((r, frame)) = most_common(&boxes) {
+        for n in left {
+            let Ok(img) = image::load_from_memory(&picks[n].0) else { continue };
+            if !same_frame(&img.to_luma8(), frame, r) {
+                continue;
+            }
+            if let Some(out) = crop_jpeg(&img, r) {
+                log(format!("[border] pick {}: the same frame as the others, cut the same", n + 1));
+                picks[n].0 = out;
+                cut += 1;
+            }
+        }
+    }
+    // still left: a plain black border round a straight-edged picture, from the pick
+    // alone (a layout too few of the run's frames share: Milfheim centres some art)
+    for (n, (jpeg, _)) in picks.iter_mut().enumerate() {
+        let Ok(img) = image::load_from_memory(jpeg) else { continue };
+        if boxes.iter().any(|(r, _)| (r[2], r[3]) == (img.width(), img.height())) {
+            continue; // cut already
+        }
+        let Some(r) = black_border(&img.to_luma8()) else { continue };
+        if let Some(out) = crop_jpeg(&img, r) {
+            log(format!("[border] pick {}: a black border round the picture cut off, {}x{} at {},{}", n + 1, r[2], r[3], r[0], r[1]));
             *jpeg = out;
             cut += 1;
         }
@@ -237,6 +277,86 @@ pub fn crop_picks(strip: &Strip, picks: &mut [(Vec<u8>, Option<String>)], log: &
     if cut > 0 {
         log(format!("[border] {cut} of {} picks had the game's frame around them", picks.len()));
     }
+}
+
+/// A plain black border round a picture with straight edges, from one shot: x, y, w, h.
+/// The line inside each cut edge must be mostly picture (a character on a black
+/// background has no straight edge), and the box the view's shape or even bars.
+pub fn black_border(img: &GrayImage) -> Option<[u32; 4]> {
+    let (w, h) = img.dimensions();
+    let px = |x: u32, y: u32| img.get_pixel(x, y).0[0];
+    let dark_share = |pts: &mut dyn Iterator<Item = (u32, u32)>| {
+        let (mut n, mut d) = (0u32, 0u32);
+        for (x, y) in pts {
+            n += 1;
+            d += (px(x, y) <= BAR_GREY) as u32;
+        }
+        d as f32 / n.max(1) as f32
+    };
+    let row_dark = |y: u32| dark_share(&mut (0..w).map(|x| (x, y))) >= BAR_SHARE;
+    let col_dark = |x: u32| dark_share(&mut (0..h).map(|y| (x, y))) >= BAR_SHARE;
+    let top = (0..h / 2).take_while(|&y| row_dark(y)).count() as u32;
+    let bottom = (0..h / 2).take_while(|&y| row_dark(h - 1 - y)).count() as u32;
+    let left = (0..w / 2).take_while(|&x| col_dark(x)).count() as u32;
+    let right = (0..w / 2).take_while(|&x| col_dark(w - 1 - x)).count() as u32;
+    // worth it: a band of at least 2% somewhere
+    if (left.max(right) as f32) < 0.02 * w as f32 && (top.max(bottom) as f32) < 0.02 * h as f32 {
+        return None;
+    }
+    let (x0, x1, y0, y1) = (left, w - right, top, h - bottom);
+    if x1 <= x0 + 8 || y1 <= y0 + 8 {
+        return None;
+    }
+    // straight edges: the first line of picture inside each cut side is mostly picture
+    const EDGE: f32 = 0.6;
+    let lit = |pts: &mut dyn Iterator<Item = (u32, u32)>| 1.0 - dark_share(pts) >= EDGE;
+    if (top > 0 && !lit(&mut (x0..x1).map(|x| (x, y0))))
+        || (bottom > 0 && !lit(&mut (x0..x1).map(|x| (x, y1 - 1))))
+        || (left > 0 && !lit(&mut (y0..y1).map(|y| (x0, y))))
+        || (right > 0 && !lit(&mut (y0..y1).map(|y| (x1 - 1, y))))
+    {
+        return None;
+    }
+    // a px in from each cut edge (JPEG ringing)
+    let pad = |cut: u32| if cut > 0 { INSET_PX } else { 0 };
+    let (x0, y0) = (x0 + pad(left), y0 + pad(top));
+    let (bw, bh) = (x1 - pad(right) - x0, y1 - pad(bottom) - y0);
+    if ((bw * bh) as f32) < MIN_AREA * (w * h) as f32 {
+        return None;
+    }
+    let (view, boxed) = (w as f32 / h as f32, bw as f32 / bh as f32);
+    let even = |a: u32, b: u32, len: u32| a.abs_diff(b) as f32 <= BARS_EVEN * len as f32;
+    let shape = (boxed / view - 1.0).abs() <= ASPECT_TOL || (even(top, bottom, h) && even(left, right, w));
+    shape.then_some([x0, y0, bw, bh])
+}
+
+/// The box most cut picks got, with one of them.
+fn most_common(boxes: &[([u32; 4], GrayImage)]) -> Option<([u32; 4], &GrayImage)> {
+    boxes.iter().max_by_key(|(r, _)| boxes.iter().filter(|(q, _)| q == r).count()).map(|(r, g)| (*r, g))
+}
+
+/// The band outside `r` (x, y, w, h) is the same pixels in `img` as in `frame`, a shot
+/// that has the game's frame: at least 95% of it, JPEG noise allowed.
+pub fn same_frame(img: &GrayImage, frame: &GrayImage, r: [u32; 4]) -> bool {
+    if img.dimensions() != frame.dimensions() {
+        return false;
+    }
+    let (w, h) = img.dimensions();
+    let [x0, y0, bw, bh] = r;
+    // a few px clear of the cut: the art's own edge is blurred into it
+    let m = INSET_PX + 2;
+    let band = |x: u32, y: u32| x + m < x0 || x >= x0 + bw + m || y + m < y0 || y >= y0 + bh + m;
+    let (mut n, mut same) = (0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            if band(x, y) {
+                n += 1;
+                same += ((img.get_pixel(x, y).0[0] as i32 - frame.get_pixel(x, y).0[0] as i32).abs() <= TOL_FULL) as u32;
+            }
+        }
+    }
+    // a band of a few px is no evidence
+    n as f32 >= 0.02 * (w * h) as f32 && same as f32 >= LINE_SHARE * n as f32
 }
 
 #[cfg(test)]
@@ -338,6 +458,36 @@ mod tests {
         };
         let run: Vec<DynamicImage> = (1..6).map(shot).collect();
         assert!(boxed(&shot(0), &run).is_none());
+    }
+
+    #[test]
+    fn a_pick_with_the_same_frame_as_a_cut_one_is_cut_the_same() {
+        let run: Vec<DynamicImage> = (1..6).map(|s| inset(s, false)).collect();
+        let r = boxed(&inset(0, false), &run).expect("a frame");
+        let frame = inset(0, false).to_luma8();
+        assert!(same_frame(&inset(9, false).to_luma8(), &frame, r));
+        // a full-screen shot, or another frame, is not the same
+        assert!(!same_frame(&full(9).to_luma8(), &frame, r));
+        assert!(!same_frame(&inset(9, true).to_luma8(), &frame, r));
+    }
+
+    #[test]
+    fn a_black_border_is_found_on_one_shot() {
+        // Milfheim: 1070x602 art centred, 60 px top, 58 bottom, 105 each side
+        let mut f = frame(false);
+        imageops::overlay(&mut f, &art(3, 1070, 602), 105, 60);
+        let r = black_border(&DynamicImage::ImageRgb8(f).to_luma8()).expect("a border");
+        assert!((105..=108).contains(&r[0]) && (60..=63).contains(&r[1]) && (1064..=1070).contains(&r[2]) && (596..=602).contains(&r[3]), "{r:?}");
+        // full art: nothing
+        assert!(black_border(&full(3).to_luma8()).is_none());
+        // a character on black (a figure, no straight edge): nothing
+        let mut f = frame(false);
+        let figure = RgbImage::from_fn(300, 600, |x, y| {
+            let half = 40.0 + 110.0 * (y as f32 / 600.0 * 3.14).sin();
+            if ((x as f32) - 150.0).abs() < half { Rgb([220, 180, 160]) } else { Rgb([0, 0, 0]) }
+        });
+        imageops::overlay(&mut f, &figure, 490, 60);
+        assert!(black_border(&DynamicImage::ImageRgb8(f).to_luma8()).is_none());
     }
 
     /// Art of another shape than the view, centred on black (`w` x `h` art).
