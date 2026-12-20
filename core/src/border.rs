@@ -34,6 +34,11 @@ const ASPECT_TOL: f32 = 0.04;
 const MIN_AREA: f32 = 0.4;
 /// Pixels taken inside a refined edge (JPEG ringing along the art's border).
 const INSET_PX: u32 = 2;
+/// Bars of another shape than the view: opposite bars differ by at most this share of
+/// the side, are at most this grey, in this share of their pixels.
+const BARS_EVEN: f32 = 0.01;
+const BAR_GREY: u8 = 24;
+const BAR_SHARE: f32 = 0.98;
 
 /// Trimmed cells per side: left, right, top, bottom.
 pub type Trim = [usize; 4];
@@ -141,10 +146,34 @@ pub fn refine(target: &GrayImage, supports: &[GrayImage], c: &Coarse) -> Option<
         return None;
     }
     let (view, boxed) = (w as f32 / h as f32, bw as f32 / bh as f32);
-    if (boxed / view - 1.0).abs() > ASPECT_TOL {
+    if (boxed / view - 1.0).abs() > ASPECT_TOL && !bars(target, [left, right, top, bottom]) {
         return None;
     }
     Some([left, top, bw, bh])
+}
+
+/// Letterbox or pillarbox bars: the same height top and bottom (or width each side),
+/// none the other way, plain dark. A picture of another shape than the view (a 2.4:1
+/// video, 4:3 art) has them; a run of dark shots sharing a black background does not
+/// share bars that even.
+fn bars(img: &GrayImage, [left, right, top, bottom]: [u32; 4]) -> bool {
+    let (w, h) = img.dimensions();
+    let even = |a: u32, b: u32, len: u32| a > 0 && b > 0 && a.abs_diff(b) as f32 <= BARS_EVEN * len as f32;
+    let none = |a: u32, b: u32| a <= INSET_PX + 1 && b <= INSET_PX + 1;
+    let shape = (even(top, bottom, h) && none(left, right)) || (even(left, right, w) && none(top, bottom));
+    if !shape {
+        return false;
+    }
+    // inside the cut (the edge line is the art's, JPEG-blurred)
+    let band = |x: u32, y: u32| x + INSET_PX < left || x >= w - right + INSET_PX || y + INSET_PX < top || y >= h - bottom + INSET_PX;
+    let (mut n, mut dark) = (0u32, 0u32);
+    for (x, y, p) in img.enumerate_pixels() {
+        if band(x, y) {
+            n += 1;
+            dark += (p.0[0] <= BAR_GREY) as u32;
+        }
+    }
+    n > 0 && dark as f32 >= BAR_SHARE * n as f32
 }
 
 /// Which of these pictures (an old gallery, same game) carry the game's frame: the same
@@ -305,6 +334,37 @@ mod tests {
         let shot = |s: u32| {
             let mut f = bg.clone();
             imageops::overlay(&mut f, &art(100 + s, 300, H), 500 + (s as i64 % 3) * 200, 0);
+            DynamicImage::ImageRgb8(f)
+        };
+        let run: Vec<DynamicImage> = (1..6).map(shot).collect();
+        assert!(boxed(&shot(0), &run).is_none());
+    }
+
+    /// Art of another shape than the view, centred on black (`w` x `h` art).
+    fn barred(seed: u32, w: u32, h: u32) -> DynamicImage {
+        let mut f = frame(false);
+        imageops::overlay(&mut f, &art(seed, w, h), ((W - w) / 2) as i64, ((H - h) / 2) as i64);
+        DynamicImage::ImageRgb8(f)
+    }
+
+    #[test]
+    fn letterbox_and_pillarbox_bars_are_cut() {
+        // Warlord's 2.4:1 video: 90 px bars top and bottom
+        let run: Vec<DynamicImage> = (1..6).map(|s| barred(s, W, 540)).collect();
+        let r = boxed(&barred(0, W, 540), &run).expect("letterbox");
+        assert!(r[0] <= 3 && (90..=94).contains(&r[1]) && r[2] >= W - 6 && (532..=540).contains(&r[3]), "{r:?}");
+        // 4:3 art: bars each side
+        let run: Vec<DynamicImage> = (1..6).map(|s| barred(s, 960, H)).collect();
+        let r = boxed(&barred(0, 960, H), &run).expect("pillarbox");
+        assert!((160..=164).contains(&r[0]) && r[1] <= 3 && (952..=960).contains(&r[2]), "{r:?}");
+    }
+
+    #[test]
+    fn a_black_background_off_centre_is_not_bars() {
+        // dark shots: a character on black, always left of centre: bars of uneven width
+        let shot = |s: u32| {
+            let mut f = frame(false);
+            imageops::overlay(&mut f, &art(s, 500, H), 100, 0);
             DynamicImage::ImageRgb8(f)
         };
         let run: Vec<DynamicImage> = (1..6).map(shot).collect();

@@ -15,6 +15,7 @@ pub mod health;
 pub mod js;
 pub mod memory;
 pub mod monitor;
+pub mod mosaic;
 pub mod ocr;
 pub mod player;
 pub mod select;

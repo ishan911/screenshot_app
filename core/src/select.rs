@@ -79,6 +79,8 @@ pub struct Candidate {
     pub clean: bool,
     /// local blur (mid-transition)
     pub blurry: bool,
+    /// a mosaic: taken mid-pixellate (mosaic.rs), never picked
+    pub pixelated: bool,
     /// the women in it, as character ids of this game (identity clustering)
     pub who: Vec<usize>,
     /// whole-image CLIP embedding
@@ -119,6 +121,9 @@ pub fn reject(c: &Candidate) -> Option<&'static str> {
     }
     if c.local_child {
         return Some("a character looks like a child (local tagger)");
+    }
+    if c.pixelated {
+        return Some("pixelated (taken mid-transition)");
     }
     if c.rated {
         if matches!(c.kind.as_str(), "menu" | "loading" | "ui") {

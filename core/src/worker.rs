@@ -1152,6 +1152,7 @@ pub async fn judge_gallery(
         .collect();
     let mut imgs = Vec::new();
     let mut analyses = Vec::new();
+    let mut mosaic: Vec<bool> = Vec::new();
     // 6 downloads at a time (one after another, 40 took most of a minute)
     use futures::StreamExt;
     // (boxed: a borrowing stream combinator is not Send for every lifetime)
@@ -1166,7 +1167,8 @@ pub async fn judge_gallery(
             let img = if img.width() > 1280 { img.resize(1280, 1280, image::imageops::FilterType::Triangle) } else { img };
             let a = v.analyze(&img).ok();
             let art = select::exposure(&crate::shots::Frame::of(&img).stats);
-            Some((img, a, art))
+            let pix = crate::mosaic::pixelated(&img);
+            Some((img, a, art, pix))
         })
         .await
         .ok()
@@ -1174,6 +1176,7 @@ pub async fn judge_gallery(
         if let Some(d) = done {
             imgs.push(d.0);
             analyses.push((d.1, d.2));
+            mosaic.push(d.3);
         }
     }
     if imgs.is_empty() || imgs.len() * 2 < urls.len() {
@@ -1182,7 +1185,7 @@ pub async fn judge_gallery(
     }
     // the game's frame around inset art (black bands): not a good shot, the run crops it
     let framed = crate::border::framed(&imgs);
-    let open: Vec<usize> = (0..imgs.len()).filter(|&i| analyses[i].0.as_ref().map(local_open).unwrap_or(true)).collect();
+    let open: Vec<usize> = (0..imgs.len()).filter(|&i| !mosaic[i] && analyses[i].0.as_ref().map(local_open).unwrap_or(true)).collect();
     let pics: Vec<image::DynamicImage> = open.iter().map(|&i| imgs[i].clone()).collect();
     let mut ratings: Vec<Option<curate::Rating>> = vec![None; imgs.len()];
     for (&i, r) in open.iter().zip(curate::rate(ai, run_id, &game.name, &pics, 640, log).await) {
@@ -1212,6 +1215,7 @@ pub async fn judge_gallery(
                 cg: false,
                 clean: !r.map(|r| r.dialogue_box).unwrap_or(false),
                 blurry: false,
+                pixelated: mosaic[i],
                 who: Vec::new(),
                 clip: a.as_ref().map(|a| a.clip.clone()).unwrap_or_default(),
                 seg: None,
@@ -1275,6 +1279,7 @@ pub async fn choose_gallery(
         let t0 = std::time::Instant::now();
         // the full images, decoded once at most 1280 px (models) and 640 px (Claude)
         let mut full: Vec<Option<image::DynamicImage>> = Vec::with_capacity(n);
+        let mut mosaic: Vec<bool> = Vec::with_capacity(n);
         let mut analyses: Vec<Option<vz::Analysis>> = Vec::with_capacity(n);
         // what the local models did during play (the queue drained first)
         let mut pre = match session.strip.background.clone() {
@@ -1286,23 +1291,28 @@ pub async fn choose_gallery(
             let (v, bytes) = (vision.clone(), k.full().ok());
             let done = pre.remove(&k.order).filter(|(g, _)| *g == k.gen).map(|(_, a)| a);
             reused += done.is_some() as usize;
-            let (img, a) = tokio::task::spawn_blocking(move || {
+            let (img, a, pix) = tokio::task::spawn_blocking(move || {
                 let img = bytes.and_then(|b| image::load_from_memory(&b).ok()).map(|i| if i.width() > 1280 { i.resize(1280, 1280, image::imageops::FilterType::Triangle) } else { i });
                 let a = done.or_else(|| img.as_ref().and_then(|i| v.analyze(i).ok()));
-                (img, a)
+                let pix = img.as_ref().map(crate::mosaic::pixelated).unwrap_or(false);
+                (img, a, pix)
             })
             .await
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, false));
             full.push(img);
             analyses.push(a);
+            mosaic.push(pix);
         }
         log(format!("[pick] {n} candidates analysed locally in {}s ({reused} during play)", t0.elapsed().as_secs()));
+        if mosaic.iter().any(|&m| m) {
+            log(format!("[pick] {} of {n} candidates pixelated (taken mid-transition): left out", mosaic.iter().filter(|&&m| m).count()));
+        }
         let blank = || image::DynamicImage::new_rgb8(64, 36);
         let img_of = |i: usize| full[i].clone().unwrap_or_else(blank);
         // Haiku rates only shots the local models leave open: no woman found locally, or a
         // child-type tag, is rejected whatever Claude says (select::reject); a shot the
         // local models could not read is rated
-        let to_rate: Vec<usize> = (0..n).filter(|&i| analyses[i].as_ref().map(|a| local_open(a)).unwrap_or(true)).collect();
+        let to_rate: Vec<usize> = (0..n).filter(|&i| !mosaic[i] && analyses[i].as_ref().map(|a| local_open(a)).unwrap_or(true)).collect();
         let mut ratings: Vec<Option<curate::Rating>> = vec![None; n];
         if settings.claude && !to_rate.is_empty() {
             let pics: Vec<image::DynamicImage> = to_rate.iter().map(|&i| img_of(i)).collect();
@@ -1388,6 +1398,7 @@ pub async fn choose_gallery(
                 cg: k.cg,
                 clean: k.clean,
                 blurry: false,
+                pixelated: mosaic[i],
                 who: Vec::new(),
                 clip: a.map(|a| a.clip.clone()).unwrap_or_default(),
                 seg: Some(k.seg),
@@ -1728,7 +1739,7 @@ mod preview_tests {
             id, t: id as f32 * 1000.0, rated: true, women, men: 0, kind: "character".into(), framing: None,
             dialogue_box, text_heavy: false, minor_risk: false, tags: Default::default(), place: None,
             local_woman: women > 0, local_child: false, close_up: false, art: 0.5, cg: false,
-            clean: !dialogue_box, blurry: false, who: Vec::new(), clip, seg: None,
+            clean: !dialogue_box, blurry: false, pixelated: false, who: Vec::new(), clip, seg: None,
         };
         let a = vec![1.0, 0.0];
         let b = vec![0.0, 1.0];
