@@ -142,6 +142,8 @@ async fn save_ai_key(app: State<'_, App>, kind: String, key: String) -> Result<(
     let kind = ai_kind(&kind)?;
     keyring::Entry::new(KEYRING_SERVICE, &format!("ai-{kind}")).and_then(|e| e.set_password(key.trim())).map_err(err)?;
     refresh_runner_keys(&app).await;
+    // a new key: Claude, if off for the account, is tried again on its next call
+    screens_core::ai_client::claude_recheck();
     Ok(())
 }
 
@@ -439,6 +441,32 @@ async fn handle_link(handle: &AppHandle, link: &str) {
     }
 }
 
+/// Claude off for the account (no credit, a spend cap, the key refused): the window
+/// shows it while it lasts ("account" event), and a notification tells it once each
+/// time it starts, as nobody may be watching the window.
+fn watch_ai_account(h: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut last: Option<String> = None;
+        loop {
+            let now = screens_core::ai_client::claude_down();
+            if now != last {
+                let _ = h.emit("account", json!({ "claude": now }));
+                if let (None, Some(reason)) = (&last, &now) {
+                    use tauri_plugin_notification::NotificationExt;
+                    let _ = h
+                        .notification()
+                        .builder()
+                        .title("bsfg Screens: Claude is off")
+                        .body(format!("{reason}. Games still play; galleries are picked by the local models only until it is fixed."))
+                        .show();
+                }
+                last = now;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+}
+
 fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     tauri::Builder::default()
@@ -451,7 +479,9 @@ fn main() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            watch_ai_account(app.handle().clone());
             let dir = app.path().app_data_dir()?;
             let config: Config = std::fs::read(dir.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
             let api = (!config.server.is_empty()).then(|| token_for(&config.server).and_then(|t| Api::new(&config.server, &t).ok())).flatten();

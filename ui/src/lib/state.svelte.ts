@@ -86,6 +86,8 @@ export const app = $state({
   shots: {} as Record<number, { key: number; round: number; n: number; score: number; src: string }[]>,
   generalVersion: 0,
   chrome: null as null | { got: number; total: number },
+  // Claude off for the account (no credit, a spend cap, the key refused): why, or null
+  claudeDown: null as null | string,
   // the local vision models' first download (null: ready or not started)
   models: null as null | { done: number; total: number; error: string | null },
   usage: null as null | { jev_calls: number; jev_daily_calls: number; claude_usd: number; claude_daily_usd: number; jev_ready: boolean; claude_ready: boolean; claude_models?: string[] },
@@ -286,6 +288,9 @@ export async function listenAll() {
         break
     }
   }
+  await listen<any>('account', ({ payload }) => {
+    app.claudeDown = payload.claude ?? null
+  })
   await listen<any>('chrome', ({ payload }) => {
     app.chrome = payload.got >= payload.total ? null : payload
   })

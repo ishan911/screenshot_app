@@ -97,6 +97,15 @@
       </div>
     </header>
 
+    {#if app.claudeDown}
+      <div class="flex items-center gap-3 border-b border-rose-900/60 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
+        <span class="font-semibold">Claude is off:</span>
+        <span>{app.claudeDown}.</span>
+        <span class="text-rose-300/80">Games still play; galleries are picked by the local models only. Top up or fix the account, or save a new key: it is tried again every 30 minutes.</span>
+        <button class="btn-ghost ml-auto shrink-0" onclick={() => (settings = true)}>⚙ Settings</button>
+      </div>
+    {/if}
+
     <section class="pt-3">
       <Workers selected={drawer} onopen={(id) => (drawer = id)} />
     </section>

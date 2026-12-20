@@ -27,3 +27,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-plugin-opener = { version = "2", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+tauri-plugin-notification = "2"

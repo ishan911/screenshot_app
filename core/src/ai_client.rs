@@ -11,12 +11,80 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 pub const JEV_MODEL: &str = "jev-1.14.0";
 pub const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+
+/// Claude cannot be used with this account: no credit, a spend cap, billing, or the
+/// key refused. Not a passing error: Claude stays off for the whole app (every run,
+/// every machine slot) until a recheck or a new key.
+#[derive(Debug)]
+pub struct AiAccount(pub String);
+
+impl std::fmt::Display for AiAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Claude off: {}", self.0)
+    }
+}
+
+impl std::error::Error for AiAccount {}
+
+/// How long Claude stays off after an account error before one call tries again.
+pub const ACCOUNT_RECHECK: Duration = Duration::from_secs(30 * 60);
+
+struct Down {
+    reason: String,
+    retry_at: Instant,
+}
+
+/// Claude off for the whole app (see AiAccount); the window shows it and a
+/// notification tells it once (app/src/main.rs watches `claude_down`).
+static CLAUDE_DOWN: Mutex<Option<Down>> = Mutex::new(None);
+
+/// Why Claude is off for this app now, or None.
+pub fn claude_down() -> Option<String> {
+    CLAUDE_DOWN.lock().unwrap().as_ref().map(|d| d.reason.clone())
+}
+
+/// The next call tries again now (a new key was saved).
+pub fn claude_recheck() {
+    if let Some(d) = CLAUDE_DOWN.lock().unwrap().as_mut() {
+        d.retry_at = Instant::now();
+    }
+}
+
+/// Off, and not yet time to try again: the reason.
+fn claude_down_now() -> Option<String> {
+    CLAUDE_DOWN.lock().unwrap().as_ref().filter(|d| Instant::now() < d.retry_at).map(|d| d.reason.clone())
+}
+
+fn set_claude_down(reason: &str) {
+    *CLAUDE_DOWN.lock().unwrap() = Some(Down { reason: reason.to_string(), retry_at: Instant::now() + ACCOUNT_RECHECK });
+}
+
+fn clear_claude_down() {
+    CLAUDE_DOWN.lock().unwrap().take();
+}
+
+/// An Anthropic error that is about the account, not the call: what to tell the
+/// admin. From the API's error docs: 400 at a spend limit or with no credit, 402
+/// billing, 401 / 403 the key, 429 `enforced_spend_limit_reached` (a monthly cap:
+/// it keeps failing until the cap resets, unlike a rate limit).
+pub(crate) fn account_problem(status: u16, v: &Value) -> Option<String> {
+    let msg = v["error"]["message"].as_str().unwrap_or("").to_lowercase();
+    match status {
+        401 => Some("the Anthropic key was refused (revoked, expired or mistyped)".into()),
+        402 => Some("billing problem on the Anthropic account (check its payment details)".into()),
+        403 => Some("the Anthropic key may not use this model or workspace".into()),
+        429 if v["error"]["details"]["error_code"] == "enforced_spend_limit_reached" => Some("the Anthropic account reached its monthly spend cap".into()),
+        400 if msg.contains("credit balance") => Some("the Anthropic credit balance is too low".into()),
+        400 if msg.contains("spend limit") || msg.contains("usage limit") => Some("the Anthropic account reached a spend limit".into()),
+        _ => None,
+    }
+}
 
 #[derive(Default, Clone)]
 pub struct Keys {
@@ -180,6 +248,13 @@ impl AiClient {
             return Ok((self.api.claude(run_id, purpose, request).await?, "via server"));
         };
         self.check_cap(false)?;
+        // off for the app after an account error: no call until the recheck (Settings'
+        // Test always tries, and clears it when the key works again)
+        if purpose != "test" {
+            if let Some(reason) = claude_down_now() {
+                return Err(AiAccount(reason).into());
+            }
+        }
         let betas: Vec<String> = request["betas"].as_array().map(|a| a.iter().filter_map(|b| b.as_str().map(str::to_string)).collect()).unwrap_or_default();
         if let Some(o) = request.as_object_mut() {
             o.remove("betas");
@@ -211,7 +286,8 @@ impl AiClient {
             };
             let status = res.status();
             let v: Value = res.json().await.unwrap_or(Value::Null);
-            if matches!(status.as_u16(), 429 | 500..=599) && attempt == 0 {
+            let account = account_problem(status.as_u16(), &v);
+            if matches!(status.as_u16(), 429 | 500..=599) && attempt == 0 && account.is_none() {
                 last_err = anyhow!("Claude: HTTP {status}");
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
@@ -226,9 +302,15 @@ impl AiClient {
                 "cache_read_input_tokens": usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
                 "status": status.as_u16(),
             }));
+            if let Some(reason) = account {
+                set_claude_down(&reason);
+                let detail = v["error"]["message"].as_str().unwrap_or("").to_string();
+                return Err(anyhow::Error::new(AiAccount(reason)).context(format!("Claude: HTTP {status}: {detail}")));
+            }
             if !status.is_success() {
                 return Err(anyhow!("Claude: HTTP {status}: {}", v["error"]["message"].as_str().unwrap_or(&v.to_string())));
             }
+            clear_claude_down();
             return Ok((v, "direct"));
         }
         Err(last_err)
@@ -326,5 +408,37 @@ mod tests {
         assert!(c.check_cap(false).is_ok());
         c.set_caps(&json!({ "claude_usd": 10.0, "claude_daily_usd": 10.0 }));
         assert!(c.check_cap(false).is_err());
+    }
+
+    #[test]
+    fn account_errors_are_told_apart_from_passing_ones() {
+        use super::account_problem;
+        let e = |t: &str, m: &str| json!({ "type": "error", "error": { "type": t, "message": m } });
+        assert!(account_problem(400, &e("invalid_request_error", "Your credit balance is too low to access the Anthropic API.")).unwrap().contains("credit"));
+        assert!(account_problem(400, &e("invalid_request_error", "You have reached your specified workspace API spend limit.")).is_some());
+        assert!(account_problem(401, &e("authentication_error", "invalid x-api-key")).is_some());
+        assert!(account_problem(402, &e("billing_error", "")).is_some());
+        let cap = json!({ "error": { "type": "rate_limit_error", "message": "You have reached your API usage limits", "details": { "error_code": "enforced_spend_limit_reached" } } });
+        assert!(account_problem(429, &cap).unwrap().contains("monthly"));
+        // passing: a rate limit, an overload, a bad request of ours
+        assert_eq!(account_problem(429, &e("rate_limit_error", "Number of request tokens has exceeded your per-minute rate limit")), None);
+        assert_eq!(account_problem(529, &e("overloaded_error", "Overloaded")), None);
+        assert_eq!(account_problem(400, &e("invalid_request_error", "messages: field required")), None);
+    }
+
+    /// Live: a made-up key gets a 401 from Anthropic, which turns Claude off for the
+    /// app; the next call is refused here without a request. `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn a_refused_key_turns_claude_off_for_the_app() {
+        let c = client(Keys { anthropic: Some("sk-ant-api03-not-a-real-key".into()), ..Default::default() });
+        let req = || json!({ "max_tokens": 8, "messages": [{ "role": "user", "content": "ok" }] });
+        let e = c.claude(None, "look", req(), Duration::from_secs(30)).await.unwrap_err();
+        assert!(e.downcast_ref::<AiAccount>().is_some(), "{e:#}");
+        assert!(claude_down().unwrap().contains("refused"));
+        let t = Instant::now();
+        let e = c.claude(None, "look", req(), Duration::from_secs(30)).await.unwrap_err();
+        assert!(e.downcast_ref::<AiAccount>().is_some() && t.elapsed() < Duration::from_millis(50), "{e:#}");
+        println!("{e:#}");
     }
 }

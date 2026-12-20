@@ -378,6 +378,11 @@ impl Tester {
     }
 
     fn capped(&self, e: &anyhow::Error, who: &str) -> bool {
+        if e.downcast_ref::<crate::ai_client::AiAccount>().is_some() {
+            (self.log)(format!("[ai] {e:#}: rules only from here"));
+            self.claude_off.store(true, Ordering::Relaxed);
+            return true;
+        }
         if e.downcast_ref::<AiCapped>().is_some() {
             (self.log)(format!("[ai] {e}: rules only from here"));
             if who == "jev" {
