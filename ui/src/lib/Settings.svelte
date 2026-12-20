@@ -117,7 +117,7 @@
       <label class="flex items-center gap-2"><input type="checkbox" bind:checked={c.namer} /> Claude names the screenshots</label>
       <label class="col-span-2 flex items-center gap-2"><input type="checkbox" bind:checked={c.curate} /> Choose galleries with the local models and Claude (women first, no dialogue boxes, varied; ~700 MB download once)</label>
       <label class="col-span-2 flex items-center gap-2"><input type="checkbox" bind:checked={c.segments} /> Play later parts too (40% opening, then 3 parts reached by playing on without shots)</label>
-      <label class="col-span-2 flex items-center gap-2"><input type="checkbox" bind:checked={c.art_first} /> Ren'Py web games: take the game's own art first (its full-screen images, fetched and chosen from; played only when too few)</label>
+      <label class="col-span-2 flex items-center gap-2"><input type="checkbox" bind:checked={c.art_first} /> Ren'Py web games: also fetch the game's own art (its full-screen images, chosen from with the shots; the game still plays 3 minutes for its repairs)</label>
     </div>
     {#if app.usage}
       <p class="mt-2 text-xs text-zinc-500">

@@ -165,6 +165,17 @@ impl Strip {
 
     pub fn add(&mut self, grab: Grab, info: ShotInfo, log: &Log) -> Verdict {
         let meta = info.meta.clone();
+        // a plain black border round the picture (bars, a small picture in a black
+        // canvas) is cut as the shot is kept, from the shot alone: the window, the local
+        // models and Claude see what is uploaded (it was cut only at upload). The game's
+        // own drawn frame needs the run's other shots: cut at upload (border::crop_picks).
+        let grab = match crate::border::black_border(&grab.image.to_luma8()) {
+            Some(r) => match crate::border::crop_jpeg(&grab.image, r) {
+                Some(jpeg) => Grab { image: grab.image.crop_imm(r[0], r[1], r[2], r[3]), jpeg },
+                None => grab,
+            },
+            None => grab,
+        };
         let frame = Frame::of(&grab.image);
         let st = frame.stats;
         let facts = format!("score {} b{:.0} c{:.0} d{:.1}", frame.score, st.brightness, st.contrast, st.detail);
@@ -297,5 +308,28 @@ fn is_set(v: &Value) -> bool {
         Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
         Value::String(s) => !s.is_empty(),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod border_tests {
+    use super::*;
+
+    #[test]
+    fn a_black_border_is_cut_as_the_shot_is_kept() {
+        let mut img = image::RgbImage::from_pixel(1280, 720, image::Rgb([0, 0, 0]));
+        for y in 135..585 {
+            for x in 240..1040 {
+                img.put_pixel(x, y, image::Rgb([(60 + (x * 7 + y * 3) % 150) as u8, (90 + (x * 3) % 120) as u8, (40 + (y * 5) % 160) as u8]));
+            }
+        }
+        let image = image::DynamicImage::ImageRgb8(img);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&image).unwrap();
+        let mut strip = Strip::new("renpy");
+        let log: Log = std::sync::Arc::new(|_| {});
+        strip.add(Grab { image, jpeg }, ShotInfo { clean: true, ..Default::default() }, &log);
+        let kept = image::load_from_memory(&strip.shots[0].full().unwrap()).unwrap();
+        assert_eq!((kept.width(), kept.height()), (796, 446));
     }
 }

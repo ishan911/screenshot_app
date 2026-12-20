@@ -56,7 +56,7 @@ struct Config {
     /// play in segments: the opening, then 3 later parts (on by default)
     #[serde(default = "yes")]
     segments: bool,
-    /// a Ren'Py web build's own art fetched before playing (on by default)
+    /// a Ren'Py web build's own art fetched after a 3-minute play (on by default)
     #[serde(default = "yes")]
     art_first: bool,
     /// games per Chrome (None: automatic, 2)

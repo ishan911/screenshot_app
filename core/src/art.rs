@@ -19,8 +19,6 @@ const LIST: &str = "game/renpyweb_remote_files.txt";
 const MAX_ZIP: u64 = 200 << 20;
 /// Images fetched for the choice (the play pool is 120 distinct shots).
 pub const FETCH: usize = 160;
-/// Distinct usable images below this and the game is played after all.
-pub const MIN_ART: usize = 30;
 /// A layer, not a picture: this share of its pixels (partly) transparent.
 const SEE_THROUGH: f64 = 0.02;
 
@@ -238,30 +236,46 @@ pub async fn fetch(http: &reqwest::Client, play_url: &str, picks: &[Art], strip:
     n
 }
 
-/// The game's art into `strip`: Some(distinct) when it is a Ren'Py web build with a
-/// list, None when it has none (the game is played).
-pub async fn gather(play_url: &str, strip: &mut Strip, log: &Log) -> Result<Option<usize>> {
-    // the CDN turns images into AVIF (which the image crate cannot read) for a request
-    // that does not say what it takes: Special Request fetched 0 of 160
+/// The client for the game's files: the CDN turns images into AVIF (which the image
+/// crate cannot read) for a request that does not say what it takes (Special Request
+/// fetched 0 of 160).
+pub fn client() -> Result<reqwest::Client> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static("image/webp,image/png,image/jpeg,*/*;q=0.1"));
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).default_headers(headers).build().map_err(|e| anyhow!("{e}"))?;
-    let Some(all) = list(&http, play_url).await? else {
-        log("[art] no Ren'Py web image list: playing".into());
-        return Ok(None);
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).default_headers(headers).build().map_err(|e| anyhow!("{e}"))
+}
+
+/// What to fetch for this game: Some(sample) when it is a Ren'Py web build with an image
+/// list and full-screen scenes in it, None otherwise.
+pub async fn plan(play_url: &str, log: &Log) -> Option<Vec<Art>> {
+    let http = client().ok()?;
+    let all = match list(&http, play_url).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return None,
+        Err(e) => {
+            log(format!("[art] the image list: {e:#}"));
+            return None;
+        }
     };
     let size = screen_size(&all);
     let picks = sample(&all, FETCH);
     log(format!(
-        "[art] {} images listed, screen {}, {} picked to fetch",
+        "[art] {} images listed, screen {}, {} to fetch after play",
         all.len(),
         size.map(|(w, h)| format!("{w}x{h}")).unwrap_or_else(|| "unknown".into()),
         picks.len()
     ));
-    if picks.is_empty() {
-        return Ok(Some(0));
-    }
-    fetch(&http, play_url, &picks, strip, log).await;
+    (!picks.is_empty()).then_some(picks)
+}
+
+/// The game's art into `strip` (CLI `art`): Some(distinct) when it is a Ren'Py web build
+/// with a list, None when it has none.
+pub async fn gather(play_url: &str, strip: &mut Strip, log: &Log) -> Result<Option<usize>> {
+    let Some(picks) = plan(play_url, log).await else {
+        log("[art] no Ren'Py web image list".into());
+        return Ok(None);
+    };
+    fetch(&client()?, play_url, &picks, strip, log).await;
     Ok(Some(strip.shots.len()))
 }
 
