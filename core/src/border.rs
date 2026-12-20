@@ -147,6 +147,25 @@ pub fn refine(target: &GrayImage, supports: &[GrayImage], c: &Coarse) -> Option<
     Some([left, top, bw, bh])
 }
 
+/// Which of these pictures (an old gallery, same game) carry the game's frame: the same
+/// search as `crop_picks`, the gallery's other shots standing in for the run's frames.
+pub fn framed(imgs: &[DynamicImage]) -> Vec<bool> {
+    if imgs.len() < MIN_SUPPORT + 1 {
+        return vec![false; imgs.len()];
+    }
+    let smalls: Vec<Vec<f32>> = imgs.iter().map(small_of).collect();
+    let greys: Vec<GrayImage> = imgs.iter().map(|i| i.to_luma8()).collect();
+    (0..imgs.len())
+        .map(|i| {
+            let others: Vec<Vec<f32>> = smalls.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, s)| s.clone()).collect();
+            let idx: Vec<usize> = (0..imgs.len()).filter(|&j| j != i).collect();
+            let Some(c) = coarse(&smalls[i], &others) else { return false };
+            let supports: Vec<GrayImage> = c.support.iter().take(3).map(|&k| greys[idx[k]].clone()).collect();
+            refine(&greys[i], &supports, &c).is_some()
+        })
+        .collect()
+}
+
 /// A JPEG cut to `r` (x, y, w, h), quality 90 like the shots.
 pub fn crop_jpeg(img: &DynamicImage, r: [u32; 4]) -> Option<Vec<u8>> {
     let cut = img.crop_imm(r[0], r[1], r[2], r[3]);
@@ -225,6 +244,16 @@ mod tests {
         let mut f = frame(checker);
         imageops::overlay(&mut f, &art(seed, 1066, 600), 107, 120);
         DynamicImage::ImageRgb8(f)
+    }
+
+    #[test]
+    fn an_old_gallery_with_the_frame_is_told_apart() {
+        let mut g: Vec<DynamicImage> = (0..5).map(|i| inset(i, false)).collect();
+        g.push(full(9));
+        assert_eq!(framed(&g), vec![true, true, true, true, true, false]);
+        let clean: Vec<DynamicImage> = (0..5).map(full).collect();
+        assert!(framed(&clean).iter().all(|f| !f));
+        assert_eq!(framed(&g[..3]), vec![false; 3]); // too few to tell
     }
 
     fn full(seed: u32) -> DynamicImage {

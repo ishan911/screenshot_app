@@ -1180,6 +1180,8 @@ pub async fn judge_gallery(
         log(format!("[pick] old gallery: only {} of {} shots downloaded: not judged", imgs.len(), urls.len()));
         return None;
     }
+    // the game's frame around inset art (black bands): not a good shot, the run crops it
+    let framed = crate::border::framed(&imgs);
     let open: Vec<usize> = (0..imgs.len()).filter(|&i| analyses[i].0.as_ref().map(local_open).unwrap_or(true)).collect();
     let pics: Vec<image::DynamicImage> = open.iter().map(|&i| imgs[i].clone()).collect();
     let mut ratings: Vec<Option<curate::Rating>> = vec![None; imgs.len()];
@@ -1216,18 +1218,20 @@ pub async fn judge_gallery(
             }
         })
         .collect();
-    Some(count_good(&cands))
+    Some(count_good(&cands, &framed))
 }
 
-/// The old gallery's good, distinct shots: past the rejects, no dialogue box, and not
+/// The old gallery's good, distinct shots: past the rejects, no dialogue box, no frame
+/// of the game's around inset art, and not
 /// a repeat (similarity >= 0.7) of a better one already counted.
-fn count_good(cands: &[crate::select::Candidate]) -> OldGallery {
+fn count_good(cands: &[crate::select::Candidate], framed: &[bool]) -> OldGallery {
     use crate::select;
     let mut rejected: std::collections::BTreeMap<&'static str, u32> = Default::default();
     let mut ok: Vec<&select::Candidate> = Vec::new();
-    for c in cands {
+    for (i, c) in cands.iter().enumerate() {
         match select::reject(c) {
             Some(why) => *rejected.entry(why).or_default() += 1,
+            None if framed.get(i).copied().unwrap_or(false) => *rejected.entry("the game's frame around it").or_default() += 1,
             None if c.dialogue_box => *rejected.entry("a dialogue box").or_default() += 1,
             None => ok.push(c),
         }
@@ -1734,9 +1738,13 @@ mod preview_tests {
             shot(2, 1, b.clone(), false),
             shot(3, 0, vec![0.7, 0.7], false), // nobody
             shot(4, 1, vec![-1.0, 0.0], true), // a dialogue box
-        ]);
+        ], &[]);
         assert_eq!((old.total, old.good, old.repeats), (5, 2, 1));
         assert_eq!(old.rejected.values().sum::<u32>(), 2);
+        // a shot with the game's black band is not good either
+        let old = super::count_good(&[shot(0, 1, a.clone(), false), shot(1, 1, b.clone(), false)], &[true, false]);
+        assert_eq!(old.good, 1);
+        assert_eq!(old.rejected.get("the game's frame around it"), Some(&1));
     }
 
     #[test]
