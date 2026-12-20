@@ -384,7 +384,9 @@ impl Session {
                 .filter(|f| f.screen != "main_menu" && !f.actions.is_empty() && !f.actions.iter().any(|a| a == "Quit" || a == "OpenURL"))
                 .cloned()
                 .collect();
-            if focus.iter().any(|f| f.screen != "main_menu") {
+            // a screen of links only (BloodRiver Saga's Patreon logo, on screen all the
+            // time) is no popup: Escape never shut it and the menu went untried
+            if focus.iter().any(|f| f.screen != "main_menu" && !f.actions.iter().all(|a| a == "OpenURL")) {
                 // a popup over the menu (Reunion's patch notes, which Escape never
                 // closes): its own Got it / OK / Close
                 let next_words = js::words("NEXT_WORDS");
@@ -408,7 +410,12 @@ impl Session {
                         return Ok("back");
                     }
                 }
-                self.say("[renpy] a screen over the main menu: Escape");
+                let seen: Vec<String> = focus
+                    .iter()
+                    .filter(|f| f.screen != "main_menu")
+                    .map(|f| format!("{}:{}[{}]", f.screen, strip_tags(&f.text), f.actions.join("/")))
+                    .collect();
+                self.say(&format!("[renpy] a screen over the main menu ({}): Escape", seen.join(", ")));
                 self.press(&tab::ESCAPE).await?;
                 return Ok("back");
             }

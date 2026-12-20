@@ -1048,6 +1048,12 @@ pub const RENPY_CACHE_MB: u32 = 64;
         let Some((x, y)) = self.start_at else { return Ok(()) };
         self.say("[renpy] Start did nothing after the bridge ran: reloading and starting without it");
         self.reload_without_bridge().await?;
+        // Start read off the menu once it is back: a tap at once at Start's place hit
+        // the loading screen (Superpowered takes 20-30 s to its menu), its change passed
+        // for a start, and the hover sweep then opened Load: Load, Return, Load all run
+        if self.start_by_ocr(10).await? {
+            return Ok(());
+        }
         let before = self.tiny().await;
         self.tap(x, y).await?;
         if self.changed(&before, 6.0).await {
@@ -1073,10 +1079,11 @@ pub const RENPY_CACHE_MB: u32 = 64;
     /// Without the bridge: Start (New Game, Begin, Play) read off the screen and
     /// clicked; the hover sweep alone clicked whatever came first (Superpowered: Load
     /// Game, and the run sat on an empty load screen).
-    async fn start_by_ocr(&mut self) -> R<()> {
-        for _ in 0..3 {
+    /// Whether a Start was read and clicked; `tries` reads 3 s apart.
+    async fn start_by_ocr(&mut self, tries: usize) -> R<bool> {
+        for _ in 0..tries {
             self.check_time()?;
-            let Ok(g) = self.tab.grab(None, 80, None).await else { return Ok(()) };
+            let Ok(g) = self.tab.grab(None, 80, None).await else { return Ok(false) };
             let at = tokio::task::spawn_blocking(move || crate::ocr::find_start(&g.image)).await.ok().flatten();
             if let Some((fx, fy)) = at {
                 let (x, y) = (fx as f64 * self.vw, fy as f64 * self.vh);
@@ -1085,16 +1092,17 @@ pub const RENPY_CACHE_MB: u32 = 64;
                 self.tap(x, y).await?;
                 if self.changed(&before, 6.0).await {
                     self.start_at = Some((x, y));
-                    return Ok(());
+                    return Ok(true);
                 }
                 self.say("[renpy] that Start did nothing");
-                return Ok(());
+                return Ok(false);
             }
-            // the menu may still be coming up (its music, a fade)
+            // the menu may still be coming up after the reload (its music, a fade;
+            // Superpowered: 20-30 s, and 3 reads in 9 s missed it)
             ms(3000).await;
         }
         self.say("[renpy] no Start read on screen: playing on with keys and clicks");
-        Ok(())
+        Ok(false)
     }
 
     async fn guide_menus(&mut self, latest_episode: bool, max_steps: usize) -> R<()> {
@@ -1131,7 +1139,8 @@ pub const RENPY_CACHE_MB: u32 = 64;
                             // 4 minutes). A clean page, without the bridge.
                             self.say(format!("[renpy] the bridge did not answer in {}s: reloading and playing without it", Self::BRIDGE_WAIT_SECS));
                             self.reload_without_bridge().await?;
-                            return self.start_by_ocr().await;
+                            self.start_by_ocr(10).await?;
+                            return Ok(());
                         }
                         self.say("[renpy] the bridge does not answer here: playing on with keys and clicks");
                         // silent right after Start with the menu still up (Grandma's House
