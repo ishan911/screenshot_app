@@ -28,7 +28,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | Which frames are kept / dupes | `player/strip.rs` | `choose_best`, `same_place` | |
 | The game's own frame around inset art, cut off the picks before upload (pure, tested) | `border.rs` (`crop_picks`) | | screens-jev-rules.md G "The game's own frame" |
 | Frame stats, reject, score, fingerprint (change both sides) | `shots.rs` | `screens.py` image checks (`frame_stats` … `score`) | |
-| OCR (text-heavy, error on frame) | `ocr.rs` | `text_heavy`, `error_on_frame` | |
+| OCR (text-heavy, error on frame; Start and choice menus read on screen when the Ren'Py bridge is off or silent) | `ocr.rs` (`find_start`, `find_choices`; used by `start_by_ocr` in `player/mod.rs`, `ocr_choice` in `player/generic.rs`) | `text_heavy`, `error_on_frame` | |
 | Jev / Claude look, play memory, doctor, namer | `ai.rs` (`look`, `act`, `remember`, `doctor`, `review_shots`) | `jev.py`, `navigator.py`, `doctor.py`, `namer.py`, `Session.remember/recall` | browser-screens.md AI sections |
 | Direct AI calls with local keys | `ai_client.rs` | | browser-screens.md "AI keys on the machine" |
 | Gallery: rejects, score, varied pick | `select.rs` (pure, tested) | | screens-jev-rules.md H |

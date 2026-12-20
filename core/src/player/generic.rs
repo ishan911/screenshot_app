@@ -69,7 +69,7 @@ impl Session {
                 return Ok(did);
             }
         }
-        let Some((x, y)) = self.find_choice_menu().await else { return Ok(false) };
+        let Some((x, y)) = self.find_choice_menu().await else { return self.ocr_choice().await };
         let key = format!("{},{}", (x / 100.0).round(), (y / 100.0).round());
         if *self.dead_spots.get(&key).unwrap_or(&0) >= 2 {
             return Ok(false);
@@ -80,6 +80,47 @@ impl Session {
             return Ok(true);
         }
         *self.dead_spots.entry(key).or_insert(0) += 1;
+        Ok(false)
+    }
+
+    /// Ren'Py with the bridge off or silent (answer_choice gets here only then): a choice menu read by OCR ("Skip Intro?" Yes / No,
+    /// small text on black that Space, Enter and the hover sweep never answer). A
+    /// GOOD_WORDS choice first, BAD_WORDS last, else the one tried least.
+    async fn ocr_choice(&mut self) -> R<bool> {
+        if self.engine != "renpy" || !crate::ocr::available() {
+            return Ok(false);
+        }
+        let here = self.tiny().await.map(|t| grey_of(&t));
+        if let (Some(h), Some(dead)) = (&here, &self.ocr_dead) {
+            if shots::mean_diff(h, dead) < 3.0 {
+                return Ok(false);
+            }
+        }
+        let Ok(g) = self.tab.grab(None, 85, None).await else { return Ok(false) };
+        let choices = tokio::task::spawn_blocking(move || crate::ocr::find_choices(&g.image)).await.unwrap_or_default();
+        if choices.is_empty() {
+            self.ocr_dead = here;
+            return Ok(false);
+        }
+        let good = crate::js::words("GOOD_WORDS");
+        let bad = crate::js::words("BAD_WORDS");
+        let has = |l: &crate::ocr::Line, list: &[&str]| {
+            l.text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w))
+        };
+        let rank = |l: &crate::ocr::Line| if has(l, &good) { 0 } else if has(l, &bad) { 2 } else { 1 };
+        let mut order: Vec<&crate::ocr::Line> = choices.iter().collect();
+        order.sort_by_key(|l| (self.ocr_picked.get(&l.text).copied().unwrap_or(0), rank(l)));
+        let pick = order[0].clone();
+        *self.ocr_picked.entry(pick.text.clone()).or_insert(0) += 1;
+        let (x, y) = (pick.x as f64 * self.vw, pick.y as f64 * self.vh);
+        let texts: Vec<&str> = choices.iter().map(|l| l.text.as_str()).collect();
+        self.say(format!("[choice] read on screen {texts:?}: {} @{x:.0},{y:.0}", pick.text));
+        let before = self.tiny().await;
+        self.tap(x, y).await?;
+        if self.changed(&before, 1.5).await {
+            return Ok(true);
+        }
+        self.ocr_dead = here;
         Ok(false)
     }
 

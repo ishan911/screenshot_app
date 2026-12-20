@@ -145,6 +145,10 @@ pub struct Session {
     /// screens where a hover sweep found nothing (not swept again)
     hover_empty: Vec<Vec<f32>>,
     dead_spots: HashMap<String, u32>,
+    /// the screen where OCR read no choice menu, or its pick did nothing (generic.rs ocr_choice)
+    pub ocr_dead: Option<Vec<f32>>,
+    /// choices read by OCR: how often each was clicked
+    pub ocr_picked: HashMap<String, u32>,
     seen_fps: Vec<Vec<f32>>,
     space_dead: Option<Vec<f32>>,
     idle_moves: u32,
@@ -304,6 +308,8 @@ impl Session {
             hover_targets: Vec::new(),
             hover_empty: Vec::new(),
             dead_spots: HashMap::new(),
+            ocr_dead: None,
+            ocr_picked: HashMap::new(),
             seen_fps: Vec::new(),
             space_dead: None,
             idle_moves: 0,
@@ -623,6 +629,11 @@ impl Session {
     }
 
     // ---------------------------------------------------------------- fast text
+
+/// Before Start, how long (s, from the menus' first step) a silent Ren'Py bridge
+/// is waited for: 4 tries (~18 s) gave up on 565 runs, mostly while the game still
+/// loaded, and only 35 of them saw the bridge answer later.
+pub const BRIDGE_WAIT_SECS: u64 = 60;
 
 /// Ren'Py's image cache cap, MB (see fast_text).
 pub const RENPY_CACHE_MB: u32 = 64;
@@ -1031,11 +1042,7 @@ pub const RENPY_CACHE_MB: u32 = 64;
     async fn restart_without_bridge(&mut self) -> R<()> {
         let Some((x, y)) = self.start_at else { return Ok(()) };
         self.say("[renpy] Start did nothing after the bridge ran: reloading and starting without it");
-        self.bridge = false;
-        let _ = self.eval("location.reload()").await;
-        ms(2000).await;
-        self.wait_loaded(60.0).await?;
-        ms(3000).await;
+        self.reload_without_bridge().await?;
         let before = self.tiny().await;
         self.tap(x, y).await?;
         if self.changed(&before, 6.0).await {
@@ -1046,24 +1053,81 @@ pub const RENPY_CACHE_MB: u32 = 64;
         Ok(())
     }
 
+    /// The page reloaded with the bridge off for the rest of the run: nothing of ours
+    /// queued in the game (renpy_exec runs one command at a time, in order, and a
+    /// timed-out call stays queued until the game takes it).
+    async fn reload_without_bridge(&mut self) -> R<()> {
+        self.bridge = false;
+        let _ = self.eval("location.reload()").await;
+        ms(2000).await;
+        self.wait_loaded(60.0).await?;
+        ms(3000).await;
+        Ok(())
+    }
+
+    /// Without the bridge: Start (New Game, Begin, Play) read off the screen and
+    /// clicked; the hover sweep alone clicked whatever came first (Superpowered: Load
+    /// Game, and the run sat on an empty load screen).
+    async fn start_by_ocr(&mut self) -> R<()> {
+        for _ in 0..3 {
+            self.check_time()?;
+            let Ok(g) = self.tab.grab(None, 80, None).await else { return Ok(()) };
+            let at = tokio::task::spawn_blocking(move || crate::ocr::find_start(&g.image)).await.ok().flatten();
+            if let Some((fx, fy)) = at {
+                let (x, y) = (fx as f64 * self.vw, fy as f64 * self.vh);
+                let before = self.tiny().await;
+                self.say(format!("[renpy] start (read on screen) @{x:.0},{y:.0}"));
+                self.tap(x, y).await?;
+                if self.changed(&before, 6.0).await {
+                    self.start_at = Some((x, y));
+                    return Ok(());
+                }
+                self.say("[renpy] that Start did nothing");
+                return Ok(());
+            }
+            // the menu may still be coming up (its music, a fade)
+            ms(3000).await;
+        }
+        self.say("[renpy] no Start read on screen: playing on with keys and clicks");
+        Ok(())
+    }
+
     async fn guide_menus(&mut self, latest_episode: bool, max_steps: usize) -> R<()> {
+        let t0 = now();
         self.fast_text().await;
         if self.bridge {
             let mut started = false;
             let mut silent = 0;
+            let mut steps = 0;
             // the main menu as it was when Start was clicked
             let mut menu: Option<Vec<f32>> = None;
-            for _ in 0..max_steps * 2 {
+            while steps < max_steps * 2 {
                 self.check_time()?;
                 let Some(st) = self.rstate().await else {
                     if !self.bridge {
                         break;
                     }
+                    // before Start the game is mostly still loading (Jev saw "loading"
+                    // on 264 of these, a menu on 83): the bridge answers once Ren'Py runs
+                    if !started && t0.elapsed().as_secs() < Self::BRIDGE_WAIT_SECS {
+                        ms(500).await;
+                        continue;
+                    }
                     // the bridge stops answering in some games once the story starts
                     // (Rightful Ownership's disclaimer after Start): each try waited 4 s
                     // and the whole run went by on the menu. Play on with keys and clicks.
                     silent += 1;
-                    if silent >= if started { 2 } else { 4 } {
+                    if silent >= if started { 2 } else { 1 } {
+                        if !started {
+                            // silent from the first call: our calls (fast_text, the state)
+                            // wait in the game's queue and run once it takes them, and an
+                            // old web build then ignores Start for good (Pongo Delta at
+                            // 1 fps: Jev, the doctor, keys and clicks on a dead Start for
+                            // 4 minutes). A clean page, without the bridge.
+                            self.say(format!("[renpy] the bridge did not answer in {}s: reloading and playing without it", Self::BRIDGE_WAIT_SECS));
+                            self.reload_without_bridge().await?;
+                            return self.start_by_ocr().await;
+                        }
                         self.say("[renpy] the bridge does not answer here: playing on with keys and clicks");
                         // silent right after Start with the menu still up (Grandma's House
                         // 4: a highlight passed the 4 s check, then nothing): the same old
@@ -1082,6 +1146,7 @@ pub const RENPY_CACHE_MB: u32 = 64;
                     continue;
                 };
                 silent = 0;
+                steps += 1;
                 let before = self.tiny().await;
                 let did = self.renpy_step(&st, latest_episode).await?;
                 if did == "start" {
