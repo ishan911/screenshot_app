@@ -28,6 +28,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | Which frames are kept / dupes | `player/strip.rs` | `choose_best`, `same_place` | |
 | The game's own frame around inset art, cut off the picks before upload (and plain dark letterbox / pillarbox bars); an old gallery's framed shots not counted good (pure, tested) | `border.rs` (`crop_picks`, `same_frame`, `black_border`, `framed`; `framed` used by `judge_gallery` in `worker.rs`) | | screens-jev-rules.md G "The game's own frame" |
 | Shots taken mid-pixellate (a mosaic of square blocks): never picked, not counted good in an old gallery (pure, tested) | `mosaic.rs` (`pixelated`; set on `select::Candidate.pixelated` in `worker.rs`, rejected by `select::reject`) | | |
+| A Ren'Py web build's own art instead of play: the image list in its game.zip, a spread sample of full-screen scenes fetched (no layers, UI, info cards), chosen like run shots; played when too few (pure parts tested) | `art.rs` (`list`, `sample`, `gather`; `Runner::art_run` in `worker.rs`, CLI `art`) | | |
 | Frame stats, reject, score, fingerprint (change both sides) | `shots.rs` | `screens.py` image checks (`frame_stats` … `score`) | |
 | OCR (text-heavy, error on frame; Start and choice menus read on screen when the Ren'Py bridge is off or silent) | `ocr.rs` (`find_start`, `find_choices`; used by `start_by_ocr` in `player/mod.rs`, `ocr_choice` in `player/generic.rs`) | `text_heavy`, `error_on_frame` | |
 | Jev / Claude look, play memory, doctor, namer | `ai.rs` (`look`, `act`, `remember`, `doctor`, `review_shots`) | `jev.py`, `navigator.py`, `doctor.py`, `namer.py`, `Session.remember/recall` | browser-screens.md AI sections |
@@ -35,7 +36,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | Gallery: rejects, score, varied pick | `select.rs` (pure, tested) | | screens-jev-rules.md H |
 | Gallery: Haiku rating, grouping women, Sonnet order | `curate.rs` | | screens-jev-rules.md H |
 | Local ONNX models (tagger, detector, CLIP, CCIP) | `vision.rs` | | screens-jev-rules.md I, J |
-| Queue, claim, run, heal, upload, gallery choice | `worker.rs` (`run`, `play_claim`, `play_run`, `choose_gallery`) | `capture` / `_capture` | |
+| Queue, claim, run, heal, upload, gallery choice | `worker.rs` (`run`, `play_claim`, `art_run`, `play_run`, `upload_picks`, `choose_gallery` over a `Strip`) | `capture` / `_capture` | |
 | Server API (claim, upload, eligibility) | `api.rs` | | server side: `routes/api.php` `screens` prefix, `app/Http/Controllers/Screens*Controller.php` |
 | Missing-file auto-repair, error capture | `monitor.rs` | `Filler`, `Fixer`, `serve_from_cdn` | |
 | Page health gate (404 / blank) | `health.rs` | | |
@@ -43,7 +44,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | One window: input; change checks read in the page (`PEEK_JS`, `small_view`; `js::PRESERVE_JS`), (held keys/clicks), screenshots, in-page eval | `tab.rs` | `Session.click/press/shot` | |
 | RAM per worker (a shared Chrome split over its slots), by process kind | `memory.rs` | | |
 | In-game scripts / word lists | `js.rs` + `js/screens.json` (**generated**: run `tools/sync_screens_js.py <pghub_scrapper>`, never hand-edit) | strings in `screens.py` | |
-| CLI (`run`, `play`, `try`, `smoke`, `eval`) | `bin/screens-app.rs` | `screens.py main`, `bench.py` | |
+| CLI (`run`, `play`, `try`, `art`, `smoke`, `eval`) | `bin/screens-app.rs` | `screens.py main`, `bench.py` | |
 | Tauri commands, keychain, settings file | `app/src/main.rs` | | |
 | Window UI | `ui/src/App.svelte`, `ui/src/lib/{Connect,Games,Workers,Drawer,Settings}.svelte`, state in `ui/src/lib/state.svelte.ts` | | |
 | Gallery eval tools | `bench/eval/tools/*.py`, `core/examples/vision_speed.rs` | | |

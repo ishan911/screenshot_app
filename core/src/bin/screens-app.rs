@@ -32,6 +32,18 @@ enum Cmd {
         #[command(flatten)]
         play: PlayArgs,
     },
+    /// A Ren'Py web build's own art (art.rs), chosen as the app does (local models +
+    /// Claude through SCREENS_SERVER / SCREENS_TOKEN): the fetched pictures to
+    /// out/candidates, the picks to out/picked. Nothing uploaded.
+    Art {
+        url: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 15)]
+        keep: u32,
+        #[arg(long)]
+        models: Option<PathBuf>,
+    },
     /// Play one game URL with no server (no repair, no upload): kept shots to --out.
     Try {
         url: String,
@@ -173,6 +185,41 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let dir = data_dir(&cli);
     match &cli.cmd {
+        Cmd::Art { url, out, keep, models } => {
+            std::fs::create_dir_all(out)?;
+            let log: screens_core::Log = Arc::new(|l: String| println!("{l}"));
+            let mut strip = screens_core::player::strip::Strip::new("renpy");
+            strip.keep_on_disk(out.join("candidates"));
+            let t0 = std::time::Instant::now();
+            let Some(got) = screens_core::art::gather(url, &mut strip, &log).await? else {
+                println!("RESULT no image list");
+                return Ok(());
+            };
+            println!("[art] {got} distinct in {}s", t0.elapsed().as_secs());
+            let models = match models { Some(m) => m.clone(), None => screens_core::vision::ensure_models(&dir, |_, _| {}).await? };
+            let vision = Arc::new(tokio::task::spawn_blocking(move || screens_core::vision::Vision::load(&models)).await??);
+            let server = std::env::var("SCREENS_SERVER").unwrap_or_else(|_| "https://dev.bestfreesexgames.com".into());
+            let token = std::env::var("SCREENS_TOKEN").map_err(|_| anyhow::anyhow!("art needs SCREENS_TOKEN"))?;
+            let ai = screens_core::ai_client::AiClient::new(Api::new(&server, &token)?, Default::default());
+            let settings = worker::Settings { keep: *keep, ..Default::default() };
+            let game = screens_core::api::Game {
+                id: 0, name: String::new(), slug: String::new(), play_url: Some(url.clone()), engine: Some("renpy".into()),
+                mirrored: false, repairable: false, repair_note: None, edit_url: None, screenshots: 0, captured: 0, not_playable: None,
+                approved: false,
+            };
+            let (picked, note) = worker::choose_gallery(&strip, &vision, &ai, &settings, None, &game, &log).await;
+            let dir = out.join("picked");
+            std::fs::create_dir_all(&dir)?;
+            for (i, (jpeg, alt)) in picked.iter().enumerate() {
+                let name: String = alt.clone().unwrap_or_default().to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).take(60).collect();
+                std::fs::write(dir.join(format!("{:02}-{name}.jpg", i + 1)), jpeg)?;
+            }
+            let mut note = note;
+            if let Some(o) = note.as_object_mut() {
+                o.remove("records");
+            }
+            println!("RESULT {} picked of {got} in {}s: {}", picked.len(), t0.elapsed().as_secs(), serde_json::to_string(&note)?.chars().take(600).collect::<String>());
+        }
         Cmd::Try { url, engine, minutes, keep, out, show, all, frames, curate, pool, models, segments } => {
             std::fs::create_dir_all(out)?;
             let exe = chrome::ensure_chrome(&dir, |_, _| {}).await?;
@@ -218,7 +265,7 @@ async fn main() -> Result<()> {
                 let token = std::env::var("SCREENS_TOKEN").map_err(|_| anyhow::anyhow!("--curate needs SCREENS_TOKEN"))?;
                 let ai = screens_core::ai_client::AiClient::new(Api::new(&server, &token)?, Default::default());
                 let settings = worker::Settings { keep: *keep, ..Default::default() };
-                let (mut picked, note) = worker::choose_gallery(&session, &vision, &ai, &settings, None, &game, &log).await;
+                let (mut picked, note) = worker::choose_gallery(&session.strip, &vision, &ai, &settings, None, &game, &log).await;
                 screens_core::border::crop_picks(&session.strip, &mut picked, &log);
                 let dir = out.join("picked");
                 std::fs::create_dir_all(&dir)?;

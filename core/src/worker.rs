@@ -47,6 +47,9 @@ pub struct Settings {
     pub keep_awake: bool,
     /// play in segments: the opening, then 3 later parts (player/segments.rs)
     pub segments: bool,
+    /// a Ren'Py web build's own full-screen art fetched and chosen from before playing
+    /// (art.rs); played when it has no image list or too little comes
+    pub art_first: bool,
     /// worker slots per Chrome (chrome::Browsers); None: Browsers::default_per_chrome (2)
     pub games_per_chrome: Option<usize>,
     /// this machine's own Jev / Anthropic keys (keychain): direct calls when set
@@ -74,6 +77,7 @@ impl Default for Settings {
             curate: true,
             keep_awake: true,
             segments: true,
+            art_first: true,
             games_per_chrome: None,
             ai_keys: Default::default(),
         }
@@ -678,7 +682,20 @@ impl Runner {
             }
             Err(e) => return Err(e),
         };
-        let result = self.play_run(slot, claim, run_id, &url, log).await;
+        // a Ren'Py web build's own art first (art.rs); played when it has none
+        let art = if settings.art_first {
+            match self.art_run(slot, claim, run_id, &url, log).await {
+                Ok(true) => Some(Ok(())),
+                Ok(false) => None,
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
+        let result = match art {
+            Some(r) => r,
+            None => self.play_run(slot, claim, run_id, &url, log).await,
+        };
         // the run's full-size shots are uploaded (or not wanted): gone, whatever happened
         let _ = std::fs::remove_dir_all(run_dir(self.browsers.data_dir(), run_id));
         match result {
@@ -703,6 +720,144 @@ impl Runner {
                 Err(e)
             }
         }
+    }
+
+    /// The picks to the gallery in order; the first says how many come and whether they
+    /// replace the old gallery. (uploaded, the server kept the old gallery)
+    async fn upload_picks(&self, game: &Game, run_id: u64, picked: &[(Vec<u8>, Option<String>)], better: bool, allow_approved: bool, tee: &Log) -> (u32, bool) {
+        let total = picked.len();
+        let (mut uploaded, mut kept_existing) = (0u32, false);
+        for (i, k) in picked.iter().enumerate() {
+            if self.stop.load(Ordering::Relaxed) && i == 0 {
+                break;
+            }
+            // a failed shot is sent once more after a pause (Nov 19: a stalled Bunny write
+            // lost shots 1-4 of 3708; shot 5 went through 23 s later). The server dedupes
+            // on the run's file names, so a first try that landed after all is not doubled.
+            let mut sent = self.api.upload_shot(game.id, run_id, k.0.clone(), k.1.as_deref(), i, (i == 0).then_some(total), better, allow_approved).await;
+            if let Err(e) = &sent {
+                tee(format!("Upload {}: {e}; trying once more in 10 s", i + 1));
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                sent = self.api.upload_shot(game.id, run_id, k.0.clone(), k.1.as_deref(), i, (i == 0).then_some(total), better, allow_approved).await;
+            }
+            match sent {
+                Ok(v) if v["kept_existing"].as_bool() == Some(true) => {
+                    kept_existing = true;
+                    tee(format!("Upload: the gallery's {} captured shots beat this run's {total}: kept them", game.captured));
+                    break;
+                }
+                Ok(v) => uploaded += v["added"].as_u64().unwrap_or(0) as u32,
+                Err(e) => tee(format!("Upload {}: {e}", i + 1)),
+            }
+        }
+        (uploaded, kept_existing)
+    }
+
+    /// A Ren'Py web build's own art instead of play (art.rs): its full-screen images
+    /// fetched, chosen like a run's shots and uploaded. False: the game has no image
+    /// list, too few came, or the choice kept too few: it is played as before.
+    async fn art_run(&self, slot: usize, claim: &Claim, run_id: u64, url: &str, log: &Log) -> Result<bool> {
+        let game = claim.game.clone();
+        let settings = self.settings.lock().unwrap().clone();
+        let Some(vision) = self.vision.get().cloned().flatten().filter(|_| settings.curate) else { return Ok(false) };
+        let phase = |p: &str| {
+            self.set_phase(slot, p);
+            let _ = self.events.send(Event::Phase { slot, game_id: Some(game.id), game: Some(game.name.clone()), phase: p.into() });
+        };
+        let run_log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let tee: Log = {
+            let (log, lines) = (log.clone(), run_log.clone());
+            Arc::new(move |line: String| {
+                lines.lock().unwrap().push(line.clone());
+                log(line);
+            })
+        };
+        phase("fetching art");
+        let t0 = std::time::Instant::now();
+        let mut strip = crate::player::strip::Strip::new("renpy");
+        strip.keep_on_disk(run_dir(self.browsers.data_dir(), run_id).join("art"));
+        let got = match crate::art::gather(url, &mut strip, &tee).await {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                tee(format!("[art] {e:#}: playing"));
+                return Ok(false);
+            }
+        };
+        if got < crate::art::MIN_ART {
+            tee(format!("[art] only {got} distinct pictures: playing"));
+            return Ok(false);
+        }
+        let ai_client = Arc::new(crate::ai_client::AiClient::new(self.api.clone(), settings.ai_keys.clone()));
+        phase("choosing");
+        let judge = async {
+            if game.captured >= 10 {
+                judge_gallery(&self.api, &vision, &ai_client, &settings, Some(run_id), &game, &tee).await
+            } else {
+                None
+            }
+        };
+        let ((picked, mut choice), old_gallery) = tokio::join!(choose_gallery(&strip, &vision, &ai_client, &settings, Some(run_id), &game, &tee), judge);
+        let records = choice.as_object_mut().and_then(|o| o.remove("records"));
+        if picked.len() < settings.min_kept as usize {
+            tee(format!("[art] {} picked of {got}: too few, playing", picked.len()));
+            return Ok(false);
+        }
+        // approved while the art came? then its gallery is not ours to change
+        if let Ok(g) = self.api.game_for(game.id, claim.allow_approved).await {
+            if let Some(why) = g.not_playable {
+                tee(format!("[upload] skipped: {why}"));
+                return Ok(false);
+            }
+        }
+        phase("uploading");
+        let total = picked.len();
+        let mut better = false;
+        if total > 0 && game.captured as usize > total {
+            if let Some(old) = old_gallery {
+                better = total >= old.good;
+                tee(format!(
+                    "[pick] old gallery: {} shots, {} good and distinct ({} repeats, rejected {:?}): {}",
+                    old.total,
+                    old.good,
+                    old.repeats,
+                    old.rejected,
+                    if better { "replaced by this run's picks" } else { "better than this run: kept" }
+                ));
+                choice["old gallery"] = json!({ "shots": old.total, "good": old.good, "repeats": old.repeats, "rejected": old.rejected, "replaced": better });
+            }
+        }
+        let (uploaded, kept_existing) = self.upload_picks(&game, run_id, &picked, better, claim.allow_approved, &tee).await;
+        if uploaded > 0 {
+            tee(format!("Uploaded {uploaded} shots to the gallery."));
+        }
+        if let Some(Value::Array(rows)) = records {
+            if !rows.is_empty() {
+                if let Err(e) = self.api.put_candidates(run_id, &rows).await {
+                    tee(format!("[pick] candidates not saved: {e}"));
+                }
+            }
+        }
+        let reason = format!("the game's own art: {total} picked of {got} fetched in {}s", t0.elapsed().as_secs());
+        tee(format!("[art] {reason}"));
+        let summary = json!({ "url": url, "engine": "renpy", "source": "art", "fetched": got, "uploaded": uploaded, "why it stopped": reason, "choosing": choice });
+        let log_text = std::mem::take(&mut *run_log.lock().unwrap()).join("\n");
+        let _ = self
+            .api
+            .update_run(run_id, json!({ "outcome": "art", "summary": summary, "status": "done", "log": log_text, "machine": settings.machine, "kept": uploaded }))
+            .await;
+        let _ = self.events.send(Event::Finished {
+            slot,
+            game_id: game.id,
+            game: game.name.clone(),
+            kept: total as u32,
+            uploaded,
+            kept_existing,
+            reason,
+            outcome: "art".into(),
+            summary,
+        });
+        Ok(true)
     }
 
     async fn play_run(&self, slot: usize, claim: &Claim, run_id: u64, url: &str, log: &Log) -> Result<()> {
@@ -937,7 +1092,7 @@ impl Runner {
                     None
                 }
             };
-            let ((p, mut note), old) = tokio::join!(choose_gallery(&session, &vision, &ai_client, &settings, Some(run_id), &game, &tee), judge);
+            let ((p, mut note), old) = tokio::join!(choose_gallery(&session.strip, &vision, &ai_client, &settings, Some(run_id), &game, &tee), judge);
             records = note.as_object_mut().and_then(|o| o.remove("records"));
             choice = note;
             old_gallery = old;
@@ -1003,30 +1158,7 @@ impl Runner {
                 }
             }
         }
-        let (mut uploaded, mut kept_existing) = (0u32, false);
-        for (i, k) in picked.iter().enumerate() {
-            if self.stop.load(Ordering::Relaxed) && i == 0 {
-                break;
-            }
-            // a failed shot is sent once more after a pause (Nov 19: a stalled Bunny write
-            // lost shots 1-4 of 3708; shot 5 went through 23 s later). The server dedupes
-            // on the run's file names, so a first try that landed after all is not doubled.
-            let mut sent = self.api.upload_shot(game.id, run_id, k.0.clone(), k.1.as_deref(), i, (i == 0).then_some(total), better, claim.allow_approved).await;
-            if let Err(e) = &sent {
-                tee(format!("Upload {}: {e}; trying once more in 10 s", i + 1));
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                sent = self.api.upload_shot(game.id, run_id, k.0.clone(), k.1.as_deref(), i, (i == 0).then_some(total), better, claim.allow_approved).await;
-            }
-            match sent {
-                Ok(v) if v["kept_existing"].as_bool() == Some(true) => {
-                    kept_existing = true;
-                    tee(format!("Upload: the gallery's {} captured shots beat this run's {total}: kept them", game.captured));
-                    break;
-                }
-                Ok(v) => uploaded += v["added"].as_u64().unwrap_or(0) as u32,
-                Err(e) => tee(format!("Upload {}: {e}", i + 1)),
-            }
-        }
+        let (uploaded, kept_existing) = self.upload_picks(&game, run_id, &picked, better, claim.allow_approved, &tee).await;
         if uploaded > 0 {
             tee(format!("Uploaded {uploaded} shots to the gallery."));
         }
@@ -1265,7 +1397,7 @@ fn local_open(a: &crate::vision::Analysis) -> bool {
 /// varied pick with its caps, and Claude Sonnet's final look. Returns the picks (full
 /// JPEG, alt text) best first, and a note for the run's report.
 pub async fn choose_gallery(
-        session: &Session,
+        strip: &crate::player::strip::Strip,
         vision: &Arc<crate::vision::Vision>,
         ai: &crate::ai_client::AiClient,
         settings: &Settings,
@@ -1274,7 +1406,7 @@ pub async fn choose_gallery(
         log: &Log,
     ) -> (Vec<(Vec<u8>, Option<String>)>, Value) {
         use crate::{curate, select, vision as vz};
-        let shots = &session.strip.shots;
+        let shots = &strip.shots;
         let n = shots.len();
         let t0 = std::time::Instant::now();
         // the full images, decoded once at most 1280 px (models) and 640 px (Claude)
@@ -1282,7 +1414,7 @@ pub async fn choose_gallery(
         let mut mosaic: Vec<bool> = Vec::with_capacity(n);
         let mut analyses: Vec<Option<vz::Analysis>> = Vec::with_capacity(n);
         // what the local models did during play (the queue drained first)
-        let mut pre = match session.strip.background.clone() {
+        let mut pre = match strip.background.clone() {
             Some(b) => tokio::task::spawn_blocking(move || b.finish()).await.unwrap_or_default(),
             None => Default::default(),
         };

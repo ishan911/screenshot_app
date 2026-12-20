@@ -56,6 +56,9 @@ struct Config {
     /// play in segments: the opening, then 3 later parts (on by default)
     #[serde(default = "yes")]
     segments: bool,
+    /// a Ren'Py web build's own art fetched before playing (on by default)
+    #[serde(default = "yes")]
+    art_first: bool,
     /// games per Chrome (None: automatic, 2)
     #[serde(default)]
     games_per_chrome: Option<usize>,
@@ -118,6 +121,7 @@ impl App {
             curate: c.curate,
             keep_awake: c.keep_awake,
             segments: c.segments,
+            art_first: c.art_first,
             games_per_chrome: c.games_per_chrome,
             ..Default::default()
         }

@@ -16,6 +16,7 @@ pub mod js;
 pub mod memory;
 pub mod monitor;
 pub mod mosaic;
+pub mod art;
 pub mod ocr;
 pub mod player;
 pub mod select;
