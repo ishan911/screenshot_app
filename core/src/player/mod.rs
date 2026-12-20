@@ -836,6 +836,11 @@ pub const RENPY_CACHE_MB: u32 = 64;
     /// was none to hide, as far as we can tell).
     async fn hide_ui(&mut self) -> R<Hidden> {
         let mut h = Hidden { clean: true, key_h: false, rpgm: false, html: false };
+        // a text box has the keys: H would be typed into it ("hhh" as a name)
+        if self.input_up().await.is_some() {
+            h.clean = false;
+            return Ok(h);
+        }
         match self.engine.as_str() {
             "renpy" if self.bridge => {
                 // setting _windows_hidden from the bridge did not hide the window (The
@@ -1223,6 +1228,10 @@ pub const RENPY_CACHE_MB: u32 = 64;
                 }
             } else {
                 self.renpy_skip_off().await;
+            }
+            // a name box the game waits on (H, Space and clicks never answer it)
+            if self.engine != "rpgm" && self.answer_input().await? {
+                continue;
             }
             if self.dialogue_up().await {
                 let went = if self.engine == "rpgm" {

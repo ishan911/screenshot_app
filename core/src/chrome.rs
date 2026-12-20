@@ -211,9 +211,13 @@ impl ChromeHost {
         }
         let page = self.browser.new_page(params).await?;
         // The game always sees 1280x720 at 1x, whatever the window: shots stay that
-        // size and a small or hidden window costs nothing.
+        // size and a small or hidden window costs nothing. The screen too: left out,
+        // it reads 800x600, and Ren'Py's web build fits its picture to the screen
+        // (1066x600 inside the 1280x720 canvas: a black band over and beside every
+        // shot, 30% of the frame, on most Ren'Py galleries until 2026-12-20).
         raw(&page, "Emulation.setDeviceMetricsOverride", json!({
             "width": VIEW_W, "height": VIEW_H, "deviceScaleFactor": 1, "mobile": false,
+            "screenWidth": VIEW_W, "screenHeight": VIEW_H,
         }))
         .await?;
         self.open.lock().unwrap().insert(slot, (page.clone(), context.clone()));

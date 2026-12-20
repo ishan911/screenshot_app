@@ -1,7 +1,10 @@
 //! What works on any engine: Space, green highlighted choices, unsticking, the hover
 //! sweep for canvas buttons, and dialogue by pixels (session.js L541, L745-1037).
 
-use super::{grey_of, ms, now, Session, R};
+use super::{grey_of, is_truthy, ms, now, stop, Session, R};
+
+/// The page's visible text box, or null (a JS function expression).
+pub const FIND_INPUT_JS: &str = "() => [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=range]), textarea')].find(e => { const r = e.getBoundingClientRect(); return r.width > 20 && r.height > 8 && e.offsetParent !== null && getComputedStyle(e).visibility !== 'hidden' && !e.disabled && !e.readOnly; }) || null";
 use crate::shots;
 use crate::tab;
 use std::time::Duration;
@@ -122,6 +125,49 @@ impl Session {
         }
         self.ocr_dead = here;
         Ok(false)
+    }
+
+    /// A text box waiting for the player (Ren'Py's web input: "What is your name?"):
+    /// its prompt, or None.
+    pub async fn input_up(&self) -> Option<String> {
+        let v = self.eval(&format!("(() => {{ const el = ({FIND_INPUT_JS})(); if (!el) return null; let p = el.parentElement, t = ''; for (let i = 0; i < 3 && p && !t; i++, p = p.parentElement) t = (p.innerText || '').trim(); return t.slice(0, 200) || ' '; }})()")).await?;
+        v.as_str().map(str::to_string)
+    }
+
+    /// What a player types into a name box: the default the game offers, else a name
+    /// for who it asks about. None: the box asks a character's age, which is not
+    /// answered (Pongo Delta asked it over a child-like character).
+    pub fn answer_for(prompt: &str) -> Option<String> {
+        let p = prompt.to_lowercase();
+        if regex::Regex::new(r"\bhow old\b|\bage\b|\bages\b").unwrap().is_match(&p) {
+            return None;
+        }
+        if let Some(c) = regex::Regex::new(r"(?i)default\W{0,3}\s*([A-Za-z][A-Za-z' -]{0,20}[A-Za-z])").unwrap().captures(prompt) {
+            return Some(c[1].to_string());
+        }
+        let female = regex::Regex::new(r"\b(female|her|she|girl|woman|wife|sister|mother|mom|mum|daughter|aunt|lady)\b").unwrap().is_match(&p);
+        Some(if female { "Emma" } else { "Jack" }.into())
+    }
+
+    /// Fills a text box the game waits on and presses Enter, like a player. An age
+    /// question ends the run for a person to review the game.
+    pub async fn answer_input(&mut self) -> R<bool> {
+        let Some(prompt) = self.input_up().await else { return Ok(false) };
+        let Some(text) = Self::answer_for(&prompt) else {
+            return stop(format!("the game asks a character's age (\"{}\"): left for a person to review", prompt.trim()));
+        };
+        let set = format!(
+            "((v) => {{ const el = ({FIND_INPUT_JS})(); if (!el) return false; el.focus(); const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})({})",
+            serde_json::to_string(&text).unwrap()
+        );
+        if !is_truthy(&self.eval(&set).await) {
+            return Ok(false);
+        }
+        let before = self.tiny().await;
+        self.tab.press(&tab::ENTER).await;
+        let moved = self.changed(&before, 2.0).await;
+        self.say(format!("[input] \"{}\": typed {text}{}", prompt.trim(), if moved { "" } else { " (nothing moved yet)" }));
+        Ok(moved || self.input_up().await.is_none())
     }
 
     pub async fn unstick(&mut self) -> R<bool> {
@@ -307,5 +353,24 @@ impl Session {
             self.say(format!("[burst] {n} lines in {}s, {again} repeats", t0.elapsed().as_secs()));
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+
+    #[test]
+    fn a_name_box_gets_the_default_or_a_name_for_who_it_asks() {
+        assert_eq!(Session::answer_for("What is your name? (Default: Jack)").as_deref(), Some("Jack"));
+        assert_eq!(Session::answer_for("What is your female name?").as_deref(), Some("Emma"));
+        assert_eq!(Session::answer_for("Enter your name").as_deref(), Some("Jack"));
+        assert_eq!(Session::answer_for("What's her name? Default: Lisa").as_deref(), Some("Lisa"));
+    }
+
+    #[test]
+    fn an_age_question_is_not_answered() {
+        assert_eq!(Session::answer_for("How old is she? (Default: 18). Don't leave blank."), None);
+        assert_eq!(Session::answer_for("Enter her age"), None);
     }
 }
