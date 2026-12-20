@@ -32,6 +32,10 @@ pub const MIN_SUPPORT: usize = 3;
 const ASPECT_TOL: f32 = 0.04;
 /// At least this share of the view stays.
 const MIN_AREA: f32 = 0.4;
+/// The same for a plain black border found on one shot: its straight lit edges on every
+/// cut side are proof enough (a Koikatsu game's 16:9 art at 62% in a black 16:9 canvas,
+/// 39% of the view, was left whole in the gallery).
+const MIN_BLACK_AREA: f32 = 0.2;
 /// Pixels taken inside a refined edge (JPEG ringing along the art's border).
 const INSET_PX: u32 = 2;
 /// Bars of another shape than the view: opposite bars differ by at most this share of
@@ -321,7 +325,7 @@ pub fn black_border(img: &GrayImage) -> Option<[u32; 4]> {
     let pad = |cut: u32| if cut > 0 { INSET_PX } else { 0 };
     let (x0, y0) = (x0 + pad(left), y0 + pad(top));
     let (bw, bh) = (x1 - pad(right) - x0, y1 - pad(bottom) - y0);
-    if ((bw * bh) as f32) < MIN_AREA * (w * h) as f32 {
+    if ((bw * bh) as f32) < MIN_BLACK_AREA * (w * h) as f32 {
         return None;
     }
     let (view, boxed) = (w as f32 / h as f32, bw as f32 / bh as f32);
@@ -488,6 +492,19 @@ mod tests {
         });
         imageops::overlay(&mut f, &figure, 490, 60);
         assert!(black_border(&DynamicImage::ImageRgb8(f).to_luma8()).is_none());
+    }
+
+    #[test]
+    fn a_small_picture_in_a_black_canvas_is_cut() {
+        // 16:9 art at 62% in a black 16:9 view: 39% of it
+        let mut img = GrayImage::from_pixel(1280, 720, image::Luma([0]));
+        for y in 135..585 {
+            for x in 240..1040 {
+                img.put_pixel(x, y, image::Luma([(60 + (x * 7 + y * 3) % 150) as u8]));
+            }
+        }
+        let b = black_border(&img).expect("cut");
+        assert_eq!(b, [242, 137, 796, 446]);
     }
 
     /// Art of another shape than the view, centred on black (`w` x `h` art).
