@@ -241,7 +241,11 @@ pub async fn fetch(http: &reqwest::Client, play_url: &str, picks: &[Art], strip:
 /// The game's art into `strip`: Some(distinct) when it is a Ren'Py web build with a
 /// list, None when it has none (the game is played).
 pub async fn gather(play_url: &str, strip: &mut Strip, log: &Log) -> Result<Option<usize>> {
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).build().map_err(|e| anyhow!("{e}"))?;
+    // the CDN turns images into AVIF (which the image crate cannot read) for a request
+    // that does not say what it takes: Special Request fetched 0 of 160
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static("image/webp,image/png,image/jpeg,*/*;q=0.1"));
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).default_headers(headers).build().map_err(|e| anyhow!("{e}"))?;
     let Some(all) = list(&http, play_url).await? else {
         log("[art] no Ren'Py web image list: playing".into());
         return Ok(None);
