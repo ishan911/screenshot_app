@@ -936,7 +936,7 @@ impl Runner {
         let log_text = std::mem::take(&mut *run_log.lock().unwrap()).join("\n");
         let sent = self
             .api
-            .update_run(run_id, json!({ "outcome": outcome, "summary": summary, "status": if ok { "done" } else { "failed" }, "log": log_text, "machine": machine, "kept": uploaded }))
+            .update_run(run_id, json!({ "outcome": outcome, "summary": summary, "status": if ok { "done" } else { "failed" }, "log": log_text, "machine": machine, "kept": uploaded, "restored": summary["files restored"].as_u64().unwrap_or(0) }))
             .await;
         if let Err(e) = sent {
             log(format!("[images] the run's report was not saved: {e}"));
