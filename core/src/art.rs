@@ -87,10 +87,24 @@ pub fn screen_size(list: &[Art]) -> Option<(u32, u32)> {
 /// one list (no randomness: a re-run picks the same).
 pub fn sample(list: &[Art], n: usize) -> Vec<Art> {
     let Some((w, h)) = screen_size(list) else { return Vec::new() };
-    let scenes: Vec<&Art> = list
+    let scenes = list
         .iter()
         .filter(|a| a.w == w && a.h == h)
-        .filter(|a| !words(&a.path).iter().any(|x| NOT_SCENE.contains(&x.as_str())))
+        .cloned()
+        .collect::<Vec<_>>();
+    spread(&scenes, n)
+}
+
+/// No word of the path says UI, layer or background.
+pub fn scene_name(path: &str) -> bool {
+    !words(path).iter().any(|x| NOT_SCENE.contains(&x.as_str()))
+}
+
+/// `sample`'s spread over folders and series, of images whose size may not be known.
+pub fn spread(list: &[Art], n: usize) -> Vec<Art> {
+    let scenes: Vec<&Art> = list
+        .iter()
+        .filter(|a| scene_name(&a.path))
         .collect();
     // folder -> series -> images
     let mut by_dir: BTreeMap<String, BTreeMap<String, Vec<&Art>>> = BTreeMap::new();
@@ -271,11 +285,17 @@ pub async fn find(play_url: &str, log: &Log) -> Result<Option<Vec<Art>>> {
 }
 
 /// The game's art into `strip` (CLI `art`): Some(distinct) when it is a Ren'Py web build
-/// with a list, None when it has none.
+/// with a list, a Twine or an RPG Maker game (nothing repaired); None when it has none.
 pub async fn gather(play_url: &str, strip: &mut Strip, log: &Log) -> Result<Option<usize>> {
-    let Some(picks) = plan(play_url, log).await else {
-        log("[art] no Ren'Py web image list".into());
-        return Ok(None);
+    let Some(picks) = find(play_url, log).await? else {
+        let http = client()?;
+        let Some(p) = crate::art_lists::find(&http, play_url, log).await? else {
+            log("[art] no image list".into());
+            return Ok(None);
+        };
+        strip.set_engine(p.kind.engine());
+        crate::art_lists::fetch(&http, &p, None, strip, &Default::default(), log).await;
+        return Ok(Some(strip.shots.len()));
     };
     fetch(&client()?, play_url, &picks, strip, log).await;
     Ok(Some(strip.shots.len()))

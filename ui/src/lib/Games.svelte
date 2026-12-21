@@ -233,7 +233,7 @@
     <span class="ml-auto text-sm text-zinc-500">{total.toLocaleString()} games</span>
     {#if selected.size && !showImages && !showBroken}
       <span class="text-sm text-zinc-300">{selected.size} selected</span>
-      <button class="btn-ghost" title="Fetch the games' own art (Ren'Py web games) on this computer, without playing them. A separate queue: each can still be queued for a full run." onclick={imagesSel}>🖼 Images only</button>
+      <button class="btn-ghost" title="Fetch the games' own art (Ren'Py web, RPG Maker, Twine) on this computer, without playing them. A separate queue: each can still be queued for a full run." onclick={imagesSel}>🖼 Images only</button>
       <button class="btn-ghost" onclick={queueSel}>Queue</button>
       <button class="btn-primary" onclick={playNow}>▶ Play now</button>
     {/if}

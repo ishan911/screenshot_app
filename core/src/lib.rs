@@ -18,6 +18,7 @@ pub mod memory;
 pub mod monitor;
 pub mod mosaic;
 pub mod art;
+pub mod art_lists;
 pub mod ocr;
 pub mod player;
 pub mod select;

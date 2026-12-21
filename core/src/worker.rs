@@ -24,6 +24,11 @@ use tokio::sync::mpsc;
 /// Minutes a game with its own art to fetch (art.rs) is played: for its health, its
 /// repairs and a few shots of play; the art fills the gallery.
 const ART_PLAY_MINUTES: u64 = 3;
+/// The most such a game is played in all, its replays (heal rounds) included.
+const ART_PLAY_MAX_SECS: u64 = 5 * 60;
+/// Images to fetch that make a gallery without play: fewer, and the game is played as
+/// long as any other.
+const ART_PLENTY: usize = 30;
 
 /// Games whose images are fetched at once ("Images only"), beside the ones playing: no
 /// Chrome, mostly downloads.
@@ -832,12 +837,12 @@ impl Runner {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             };
-            let (status, note) = match vision {
+            let (status, note, shots) = match vision {
                 Some(v) => self.images_run(slot, &item, &v, &log).await,
-                None => (images::Status::Failed, "the local vision models are not available (see the log); Start again to retry them".into()),
+                None => (images::Status::Failed, "the local vision models are not available (see the log); Start again to retry them".into(), 0),
             };
             log(format!("[images] {} (#{}): {note}", item.name, item.id));
-            queue.finish(item.id, status, note);
+            queue.finish(item.id, status, note, shots);
             self.imaging.lock().unwrap().remove(&item.id);
             let _ = self.events.send(Event::Phase { slot, game_id: None, game: None, phase: "stopped".into() });
         }
@@ -845,7 +850,7 @@ impl Runner {
 
     /// One game's own art fetched, chosen and uploaded, with no play: how it ended, for
     /// the images queue. A game with no image list leaves no run on the server.
-    async fn images_run(&self, slot: usize, item: &images::Item, vision: &Arc<crate::vision::Vision>, log: &Log) -> (images::Status, String) {
+    async fn images_run(&self, slot: usize, item: &images::Item, vision: &Arc<crate::vision::Vision>, log: &Log) -> (images::Status, String, u32) {
         use images::Status;
         let phase = |p: &str| {
             let _ = self.events.send(Event::Phase { slot, game_id: Some(item.id), game: Some(item.name.clone()), phase: p.into() });
@@ -867,13 +872,17 @@ impl Runner {
         };
         tee(format!("== {} (#{}): images only", item.name, item.id));
         // picked by hand: an approved game too, as Play now
+        let allow_approved = !item.auto;
         let found = async {
-            let game = self.api.game_for(item.id, true).await?;
+            let game = self.api.game_for(item.id, allow_approved).await?;
             if let Some(why) = &game.not_playable {
                 anyhow::bail!("{why}");
             }
             let url = game.play_url.clone().ok_or_else(|| anyhow::anyhow!("the game has no URL"))?;
-            let picks = crate::art::find(&url, &tee).await?;
+            let picks = match crate::art::find(&url, &tee).await? {
+                Some(p) => Some(Images::Renpy(p)),
+                None => crate::art_lists::find(&crate::art::client()?, &url, &tee).await?.map(Images::Named),
+            };
             anyhow::Ok((game, url, picks))
         };
         let (game, url, picks) = match step("reading the game's image list", 300, found).await {
@@ -881,24 +890,24 @@ impl Runner {
             Ok((_, _, None)) => {
                 let why = "no image list: only a full run can fill its gallery".to_string();
                 finished(0, 0, false, &why, "no_images", json!({}));
-                return (Status::NoImages, why);
+                return (Status::NoImages, why, 0);
             }
             Err(e) => {
                 let why = format!("{e:#}");
                 finished(0, 0, false, &why, "error", json!({}));
-                return (Status::Failed, why);
+                return (Status::Failed, why, 0);
             }
         };
-        let run_id = match step("starting the run on the server", 30, self.api.start_run(game.id, true)).await {
+        let run_id = match step("starting the run on the server", 30, self.api.start_run(game.id, allow_approved)).await {
             Ok(id) => id,
             Err(e) => {
                 let why = format!("{e:#}");
                 finished(0, 0, false, &why, "error", json!({}));
-                return (Status::Failed, why);
+                return (Status::Failed, why, 0);
             }
         };
         let machine = self.settings.lock().unwrap().machine.clone();
-        let result = step("fetching its images", 1800, self.images_gallery(&game, run_id, &url, &picks, vision, &phase, &tee)).await;
+        let result = step("fetching its images", 1800, self.images_gallery(&game, allow_approved, run_id, &url, &picks, vision, &phase, &tee)).await;
         let _ = std::fs::remove_dir_all(run_dir(self.browsers.data_dir(), run_id));
         let (kept, uploaded, kept_existing, summary, why) = match result {
             Ok(r) => (r.kept, r.uploaded, r.kept_existing, r.summary, None),
@@ -933,28 +942,44 @@ impl Runner {
             log(format!("[images] the run's report was not saved: {e}"));
         }
         finished(kept, uploaded, kept_existing, &note, outcome, summary);
-        (status, note)
+        (status, note, if kept_existing { game.captured } else { uploaded })
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn images_gallery(
         &self,
         game: &Game,
+        allow_approved: bool,
         run_id: u64,
         url: &str,
-        picks: &[crate::art::Art],
+        picks: &Images,
         vision: &Arc<crate::vision::Vision>,
         phase: &(impl Fn(&str) + Sync),
         tee: &Log,
     ) -> Result<ImagesResult> {
         let settings = self.settings.lock().unwrap().clone();
         let t0 = std::time::Instant::now();
-        let mut strip = crate::player::strip::Strip::new("renpy");
+        let engine = match picks {
+            Images::Renpy(_) => "renpy",
+            Images::Named(p) => p.kind.engine(),
+        };
+        let mut strip = crate::player::strip::Strip::new(engine);
         strip.keep_on_disk(run_dir(self.browsers.data_dir(), run_id).join("art"));
-        crate::art::fetch(&crate::art::client()?, url, picks, &mut strip, tee).await;
+        let http = crate::art::client()?;
+        let restored = match picks {
+            Images::Renpy(p) => {
+                crate::art::fetch(&http, url, p, &mut strip, tee).await;
+                0
+            }
+            Images::Named(p) => {
+                // the server's paths are under the page's folder: a game in `www/` is not repaired
+                let repair = (game.repairable && p.base == crate::art::base_of(url)).then_some((&self.api, game.id));
+                crate::art_lists::fetch(&http, p, repair, &mut strip, &self.stop, tee).await
+            }
+        };
         let fetched = strip.shots.len();
-        anyhow::ensure!(fetched > 0, "none of its {} images could be fetched", picks.len());
         anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+        anyhow::ensure!(fetched > 0, "none of its images is a full scene: only a full run can fill its gallery");
         let ai_client = Arc::new(crate::ai_client::AiClient::new(self.api.clone(), settings.ai_keys.clone()));
         if settings.claude {
             ai_client.refresh_caps().await;
@@ -973,14 +998,14 @@ impl Runner {
         crate::border::crop_picks(&strip, &mut picked, tee);
         let kept = picked.len();
         let better = beats_old(old, game, kept, &mut choice, tee);
-        let (uploaded, kept_existing) = self.upload_picks(game, run_id, &picked, better, true, tee).await;
+        let (uploaded, kept_existing) = self.upload_picks(game, run_id, &picked, better, allow_approved, tee).await;
         if let Some(Value::Array(rows)) = records.filter(|r| r.as_array().is_some_and(|a| !a.is_empty())) {
             if let Err(e) = self.api.put_candidates(run_id, &rows).await {
                 tee(format!("[pick] candidates not saved: {e}"));
             }
         }
         tee(format!("[art] {kept} picked of {fetched} in {}s", t0.elapsed().as_secs()));
-        let summary = json!({ "url": url, "engine": "renpy", "source": "art", "art fetched": fetched, "uploaded": uploaded, "choosing": choice });
+        let summary = json!({ "url": url, "engine": engine, "source": "art", "art fetched": fetched, "files restored": restored, "uploaded": uploaded, "choosing": choice });
         Ok(ImagesResult { kept, uploaded, kept_existing, summary })
     }
 
@@ -1019,11 +1044,16 @@ impl Runner {
         let ai_on = settings.jev || settings.claude;
         // a Ren'Py web build's own art (art.rs): the game is still played, shorter, for
         // its health and repairs; the art joins the run's shots before the choice
-        let art_picks = if settings.art_first { crate::art::plan(url, &tee).await } else { None };
-        let play_secs = match &art_picks {
-            Some(_) => settings.minutes.min(ART_PLAY_MINUTES) * 60,
-            None => settings.minutes * 60,
-        };
+        // its images are in the gallery already (Images only): played for its repairs, and
+        // the gallery left as it is
+        let repair_only = self.images.as_ref().is_some_and(|q| q.has_enough(game.id));
+        if repair_only {
+            tee("Its images are in the gallery already: a short play for repairs only".into());
+        }
+        let art_picks = if settings.art_first && !repair_only { crate::art::plan(url, &tee).await } else { None };
+        let short = repair_only || art_picks.as_ref().is_some_and(|p| p.len() >= ART_PLENTY);
+        let play_secs = if short { settings.minutes.min(ART_PLAY_MINUTES) * 60 } else { settings.minutes * 60 };
+        let mut played_secs = 0u64;
         let mut doctored = false;
         let mut best: Option<(Outcome, Session, Monitor, Tab)> = None;
         let mut restored_before = 0;
@@ -1130,7 +1160,7 @@ impl Runner {
             session.strip.keep_on_disk(run_dir(self.browsers.data_dir(), run_id).join(format!("round-{round}")));
             // the local models analyse each shot while the game plays (choosing then has
             // little left to do)
-            if settings.curate {
+            if settings.curate && !repair_only {
                 if let Some(v) = self.vision.get().cloned().flatten() {
                     session.strip.background = Some(Arc::new(crate::player::strip::Background::start(v)));
                 }
@@ -1145,7 +1175,12 @@ impl Runner {
             session.helper = if ai_on { Some(tester.clone() as Arc<dyn Helper>) } else { self.helper.clone() };
             let health = tokio::spawn(watch_health(gt.clone(), self.events.clone(), slot, game.id));
             phase("playing");
-            let outcome = session.run(play_secs, settings.keep, POOL * 2).await;
+            let secs = if short { play_secs.min(ART_PLAY_MAX_SECS - played_secs) } else { play_secs };
+            let t_play = std::time::Instant::now();
+            let outcome = session.run(secs, settings.keep, POOL * 2).await;
+            played_secs += t_play.elapsed().as_secs();
+            // under a minute left of a short game's play: no replay
+            let spent = short && played_secs + 60 > ART_PLAY_MAX_SECS;
             health.abort();
 
             let restored = monitor.restored_count();
@@ -1156,7 +1191,7 @@ impl Runner {
             // ended; its click is remembered and the game played again with it
             // (not a game the memory guard ended: a replay would only grow as big again)
             let for_memory = finish.load(Ordering::Relaxed);
-            if kept < settings.min_kept && !new_fixes && !for_memory && settings.doctor && settings.claude && !doctored && round < settings.heal_rounds {
+            if kept < settings.min_kept && !new_fixes && !for_memory && !spent && settings.doctor && settings.claude && !doctored && round < settings.heal_rounds {
                 doctored = true;
                 let errs: Vec<String> = monitor.errors().iter().take(8).map(|e| format!("{} {} {}", e.kind, e.status.map(|s| s.to_string()).unwrap_or_default(), e.url.clone().or(e.text.clone()).unwrap_or_default())).collect();
                 let evidence = format!("ended with \"{}\", {kept} screenshots kept, {} lines of dialogue; errors: {}", outcome.reason, outcome.lines, if errs.is_empty() { "none".into() } else { errs.join("; ") });
@@ -1177,7 +1212,7 @@ impl Runner {
                 host.close_tab(tab).await;
             }
             // heal: a weak run with files fixed during it gets another go
-            if kept >= settings.min_kept || !new_fixes || for_memory || self.stop.load(Ordering::Relaxed) || round == settings.heal_rounds {
+            if kept >= settings.min_kept || !new_fixes || for_memory || spent || self.stop.load(Ordering::Relaxed) || round == settings.heal_rounds {
                 break;
             }
             // the round kept for its shots stops playing: two copies of the game ran
@@ -1225,7 +1260,7 @@ impl Runner {
         // the old gallery is judged while the new one is chosen (needed when it has more
         // shots than the picks: 10 at the least)
         let mut old_gallery = None;
-        let mut picked: Vec<(Vec<u8>, Option<String>)> = if nothing || approved_meanwhile.is_some() {
+        let mut picked: Vec<(Vec<u8>, Option<String>)> = if nothing || repair_only || approved_meanwhile.is_some() {
             Vec::new()
         } else if let Some(vision) = vision {
             phase("choosing");
@@ -1286,7 +1321,12 @@ impl Runner {
         // a larger gallery is replaced when its good, distinct shots are fewer than ours
         // (spec/screens-jev-rules.md K)
         let better = !choice.is_null() && beats_old(old_gallery, &game, total, &mut choice, &tee);
-        let (uploaded, kept_existing) = self.upload_picks(&game, run_id, &picked, better, claim.allow_approved, &tee).await;
+        let (uploaded, mut kept_existing) = self.upload_picks(&game, run_id, &picked, better, claim.allow_approved, &tee).await;
+        let repaired = repair_only && !nothing;
+        if repaired {
+            kept_existing = true;
+            tee(format!("Played for repairs: {} files restored, the gallery left as it is", monitor.restored_count()));
+        }
         if uploaded > 0 {
             tee(format!("Uploaded {uploaded} shots to the gallery."));
         }
@@ -1301,7 +1341,7 @@ impl Runner {
         let log_text = std::mem::take(&mut *run_log.lock().unwrap()).join("\n");
         run_log = Arc::default();
         drop(run_log);
-        let status = if total == 0 { "failed" } else { "done" };
+        let status = if total == 0 && !repaired { "failed" } else { "done" };
         let console: Vec<String> = monitor.errors().iter().filter(|e| e.kind == "js" || e.kind == "console").take(5).filter_map(|e| e.text.clone()).collect();
         let summary = json!({
             "url": play_url,
@@ -1376,6 +1416,13 @@ impl Runner {
         Ok(())
     }
 
+}
+
+/// Where a game's own images come from: a Ren'Py web build's list (art.rs), or the names
+/// in a Twine page or RPG Maker event files (art_lists.rs).
+enum Images {
+    Renpy(Vec<crate::art::Art>),
+    Named(crate::art_lists::Plan),
 }
 
 /// What `Runner::images_gallery` made of a game's images.

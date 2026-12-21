@@ -15,7 +15,7 @@ pub enum Status {
     Waiting,
     Running,
     Done,
-    /// no image list (not a Ren'Py web build, or all its images inside the zip): only a
+    /// no image list (no Ren'Py web build with one, no Twine, no RPG Maker game): only a
     /// full run can fill its gallery
     NoImages,
     Failed,
@@ -31,7 +31,21 @@ pub struct Item {
     /// sent to the play queue for its full run
     #[serde(default)]
     pub full_queued: bool,
+    /// shots in its gallery after its images were uploaded (or the better one it kept)
+    #[serde(default)]
+    pub shots: u32,
+    /// added by the header's Images only, not picked by hand: skipped once approved
+    #[serde(default)]
+    pub auto: bool,
+    /// its full run is done: off the list shown, kept so the header's button does not
+    /// fetch the same images again
+    #[serde(default)]
+    pub full_done: bool,
 }
+
+/// A gallery with this many shots needs no more: its game is played for repairs only.
+/// The server's screens.queue.min_shots too: the header's Images only takes games below it.
+pub const ENOUGH: u32 = 8;
 
 pub struct ImageQueue {
     path: PathBuf,
@@ -68,8 +82,9 @@ impl ImageQueue {
         r
     }
 
+    /// The games to show (not the ones whose full run is done).
     pub fn list(&self) -> Vec<Item> {
-        self.items.lock().unwrap().clone()
+        self.items.lock().unwrap().iter().filter(|i| !i.full_done).cloned().collect()
     }
 
     /// Adds games, or puts listed ones back to waiting. How many wait anew.
@@ -82,13 +97,31 @@ impl ImageQueue {
                     Some(i) => {
                         i.status = Status::Waiting;
                         i.note.clear();
+                        (i.auto, i.full_done, i.full_queued, i.shots) = (false, false, false, 0);
                     }
-                    None => items.push(Item { id, name, status: Status::Waiting, note: String::new(), full_queued: false }),
+                    None => items.push(Item { id, name, status: Status::Waiting, note: String::new(), full_queued: false, shots: 0, auto: false, full_done: false }),
                 }
                 n += 1;
             }
             n
         })
+    }
+
+    /// Adds the games never listed before (the header's Images only). How many.
+    pub fn add_new(&self, games: Vec<(u64, String)>) -> usize {
+        self.change(|items| {
+            let had: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
+            let before = items.len();
+            items.extend(games.into_iter().filter(|(id, _)| !had.contains(id)).map(|(id, name)| Item {
+                id, name, status: Status::Waiting, note: String::new(), full_queued: false, shots: 0, auto: true, full_done: false,
+            }));
+            items.len() - before
+        })
+    }
+
+    /// Its images filled its gallery: a play of it is only for its repairs.
+    pub fn has_enough(&self, id: u64) -> bool {
+        self.items.lock().unwrap().iter().any(|i| i.id == id && i.status == Status::Done && !i.full_done && i.shots >= ENOUGH)
     }
 
     /// Off the list (not the ones being fetched now).
@@ -104,7 +137,7 @@ impl ImageQueue {
     /// waiting, are fetched all the same: they were asked for).
     pub fn full_run_done(&self, id: u64) {
         if self.items.lock().unwrap().iter().any(|i| i.id == id) {
-            self.change(|items| items.retain(|i| i.id != id || matches!(i.status, Status::Waiting | Status::Running)));
+            self.change(|items| items.iter_mut().filter(|i| i.id == id && !matches!(i.status, Status::Waiting | Status::Running)).for_each(|i| i.full_done = true));
         }
     }
 
@@ -124,11 +157,12 @@ impl ImageQueue {
         })
     }
 
-    pub fn finish(&self, id: u64, status: Status, note: String) {
+    pub fn finish(&self, id: u64, status: Status, note: String, shots: u32) {
         self.change(|items| {
             if let Some(i) = items.iter_mut().find(|i| i.id == id) {
                 i.status = status;
                 i.note = note;
+                i.shots = shots;
             }
         });
     }
@@ -171,12 +205,18 @@ mod tests {
         let q = ImageQueue::load(p.clone());
         assert!(q.list().iter().all(|i| i.status == Status::Waiting));
         q.take(|id| id == 2).unwrap();
-        q.finish(2, Status::Done, "15 uploaded".into());
+        q.finish(2, Status::Done, "15 uploaded".into(), 15);
+        assert!(q.has_enough(2) && !q.has_enough(1));
         // its full run leaves a game whose images still wait
         q.full_run_done(1);
         assert_eq!(q.list().len(), 2);
         q.full_run_done(2);
         assert_eq!(q.list().iter().map(|i| i.id).collect::<Vec<_>>(), vec![1]);
+        // the header's button takes neither again; picked by hand, it is fetched again
+        assert_eq!(q.add_new(vec![(1, "A".into()), (2, "B".into()), (3, "C".into())]), 1);
+        assert!(!q.has_enough(2));
+        assert_eq!(q.add(vec![(2, "B".into())]), 1);
+        assert_eq!(q.list().len(), 3);
         let _ = std::fs::remove_file(p);
     }
 
@@ -190,7 +230,7 @@ mod tests {
         q.take(|_| true).unwrap();
         q.stop_if_idle(&play, &stop);
         assert!(!stop.load(Ordering::SeqCst));
-        q.finish(1, Status::Done, String::new());
+        q.finish(1, Status::Done, String::new(), 0);
         assert!(q.start_play(&play, &stop));
         q.stop_if_idle(&play, &stop);
         assert!(!stop.load(Ordering::SeqCst));

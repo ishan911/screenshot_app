@@ -286,6 +286,42 @@ async fn images_add(app_handle: AppHandle, app: State<'_, App>, games: Vec<(u64,
     Ok(n)
 }
 
+/// The header's "Images only": every Ren'Py, RPG Maker, Twine and HTML game not approved yet and short on
+/// screenshots, fewest first, that was not on the images list before. (added, waiting)
+#[tauri::command]
+async fn images_auto(app_handle: AppHandle, app: State<'_, App>) -> Result<(usize, usize), String> {
+    let api = api(&app).await?;
+    let mut games = Vec::new();
+    // Twine games are often listed as html5; a game with no image list costs two requests
+    for engine in ["renpy", "rpgm", "twine", "html5"] {
+        let mut page = 1u64;
+        loop {
+            let q = [
+                ("engine", engine.to_string()),
+                ("max_screenshots", (images::ENOUGH - 1).to_string()),
+                ("sort", "screenshots".into()),
+                ("dir", "asc".into()),
+                ("per_page", "200".into()),
+                ("page", page.to_string()),
+            ];
+            let got = api.games(&q).await.map_err(|e| {
+                if e.downcast_ref::<screens_core::api::Preparing>().is_some() { "The server is preparing the games list: try again in a minute.".to_string() } else { e.to_string() }
+            })?;
+            games.extend(got.data.into_iter().map(|g| (g.id, g.name)));
+            if page >= got.meta["last_page"].as_u64().unwrap_or(1) {
+                break;
+            }
+            page += 1;
+        }
+    }
+    let added = app.images.add_new(games);
+    let waiting = app.images.list().iter().filter(|i| matches!(i.status, images::Status::Waiting | images::Status::Running)).count();
+    if waiting > 0 {
+        start_runner(&app_handle, &app, false).await.map_err(|e| format!("{e:#}"))?;
+    }
+    Ok((added, waiting))
+}
+
 #[tauri::command]
 async fn images_list(app: State<'_, App>) -> Result<Vec<images::Item>, String> {
     Ok(app.images.list())
@@ -571,7 +607,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![load, connect, disconnect, games, queue, play_now, images_add, images_list, images_remove, images_full_run, ai_usage, screenshots, broken, unbreak, start, pause, stop, save_config, open_logs, save_ai_key, remove_ai_key, test_ai_key])
+        .invoke_handler(tauri::generate_handler![load, connect, disconnect, games, queue, play_now, images_add, images_auto, images_list, images_remove, images_full_run, ai_usage, screenshots, broken, unbreak, start, pause, stop, save_config, open_logs, save_ai_key, remove_ai_key, test_ai_key])
         .build(tauri::generate_context!())
         .expect("error while building the app")
         .run(|handle, event| {

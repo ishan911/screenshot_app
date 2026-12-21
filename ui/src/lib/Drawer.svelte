@@ -93,7 +93,7 @@
         {:else}not played in this session{/if}
       </p>
     </div>
-    <button class="btn-ghost" title="Fetch the game's own art (Ren'Py web games) without playing it" onclick={() => imagesOnly([{ id: gameId, name }])}>🖼 Images only</button>
+    <button class="btn-ghost" title="Fetch the game's own art (Ren'Py web, RPG Maker, Twine) without playing it" onclick={() => imagesOnly([{ id: gameId, name }])}>🖼 Images only</button>
     <button class="btn-ghost" onclick={replay}>↻ Play again</button>
     <button class="btn-ghost" onclick={openAdmin}>Open in admin</button>
     <button class="btn-ghost" title="Close (Esc)" onclick={onclose}>✕</button>

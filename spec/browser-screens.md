@@ -351,7 +351,8 @@ Admin uploads are never touched either way, and the namer's alt text goes only o
 the run's own shots.
 
 **Images only.** A Ren'Py web build's own art (`art.rs`) without playing the game:
-picked in the app's games list, kept in a queue on that computer
+picked in the app's games list, or every unapproved Ren'Py, RPG Maker, Twine and HTML game with fewer than 8
+screenshots at once (the header's Images only, `images_auto`; none twice), kept in a queue on that computer
 (`images-queue.json`), apart from the server's play queue. Two games at a time,
 beside the workers that play, with no Chrome; started on its own it plays nothing and
 stops when the queue is empty. The images are chosen with the local models and
@@ -360,6 +361,17 @@ as Play now). Nothing is played or repaired: the game stays in the app's Images 
 list, to be queued for a full run, until one is done there. The server counts it as a
 run, so the automatic fill leaves the game alone for `cooldown_days`: a full run has
 to be queued. A game with no image list is marked so and leaves no run on the server.
+Twine and RPG Maker games too (`art_lists.rs`, 2026-12-21): a Twine page names all its
+images, RPG Maker's event files the pictures they show (scrambled ones read with the
+key in System.json). No sizes are given: up to 320 are tried, for 100 solid scenes of
+600x337 or more, wider than high. Of 19 Twine games checked, 13 had 15+ of 30 images
+failing, real 404s on our CDN (the mirror's download never met them): the wanted ones
+are asked from the original through `repair`. RPG Maker pictures are often characters
+on a clear ground, left out: some games fill a gallery (27 of 30 solid), others none.
+Unity, Godot and other HTML games name no usable list.
+When its images filled the gallery (8 or more, `images::ENOUGH`), the full run on that
+computer is for repairs only: 5 minutes of play at most with its replays, no images
+fetched again, nothing uploaded, the gallery left as it is.
 One game's images and its full run never run at the same time on one computer; two
 computers do not know of each other's images.
 

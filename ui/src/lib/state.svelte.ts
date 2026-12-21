@@ -315,6 +315,21 @@ export async function listenAll() {
 /** Slot numbers from here are the images lanes (worker.rs IMAGE_SLOT), not players. */
 export const IMAGE_SLOT = 1000
 
+/** The header's Images only: every Ren'Py, RPG Maker, Twine and HTML game short on screenshots, no play. */
+export async function imagesAuto() {
+  const wasRunning = app.running
+  const r = await call<[number, number]>('images_auto')
+  if (!r) return
+  const [added, waiting] = r
+  if (!waiting) {
+    toast('No Ren\'Py, RPG Maker, Twine or HTML game is short on screenshots that was not fetched already (see the Images only list).')
+    return
+  }
+  if (!wasRunning) Object.assign(app, { imagesOnly: true, paused: false, startError: '' })
+  app.running = true
+  toast(`${added} game(s) added, ${waiting} to fetch: images only, no play.`)
+}
+
 /** "Images only": the games' own art, no play. Starts the app for it when nothing runs. */
 export async function imagesOnly(games: { id: number; name: string }[]) {
   const wasRunning = app.running

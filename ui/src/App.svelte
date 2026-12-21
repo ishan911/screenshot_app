@@ -6,11 +6,18 @@
   import Games from './lib/Games.svelte'
   import Settings from './lib/Settings.svelte'
   import Workers from './lib/Workers.svelte'
-  import { app, call, IMAGE_SLOT, listenAll, loadUsage, refresh } from './lib/state.svelte'
+  import { app, call, IMAGE_SLOT, imagesAuto, listenAll, loadUsage, refresh } from './lib/state.svelte'
 
   let drawer = $state<number | null>(null)
   let settings = $state(false)
   let starting = $state(false)
+  let adding = $state(false)
+
+  async function images() {
+    adding = true
+    await imagesAuto()
+    adding = false
+  }
 
   onMount(() => {
     listenAll().then(refresh)
@@ -67,6 +74,9 @@
       <div class="ml-6 flex items-center gap-2">
         {#if !app.running || app.imagesOnly}
           <button class="btn-primary" disabled={starting} onclick={start}>{starting ? 'Starting…' : '▶ Start'}</button>
+        {/if}
+        {#if !app.imagesOnly}
+          <button class="btn-ghost" disabled={adding || starting} title="Every Ren'Py, RPG Maker, Twine and HTML game with fewer than 8 screenshots: its images are fetched from its own files, one after another, without playing it" onclick={images}>{adding ? 'Adding games…' : '🖼 Images only'}</button>
         {/if}
         {#if app.running}
           <button class="btn-ghost" onclick={pause}>{app.paused ? '▶ Resume' : '⏸ Pause'}</button>
