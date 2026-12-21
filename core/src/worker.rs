@@ -907,7 +907,7 @@ impl Runner {
             }
         };
         let machine = self.settings.lock().unwrap().machine.clone();
-        let result = step("fetching its images", 1800, self.images_gallery(&game, allow_approved, run_id, &url, &picks, vision, &phase, &tee)).await;
+        let result = step("fetching its images", 1800, self.images_gallery(slot, &game, allow_approved, run_id, &url, &picks, vision, &phase, &tee)).await;
         let _ = std::fs::remove_dir_all(run_dir(self.browsers.data_dir(), run_id));
         let (kept, uploaded, kept_existing, summary, why) = match result {
             Ok(r) => (r.kept, r.uploaded, r.kept_existing, r.summary, None),
@@ -948,6 +948,7 @@ impl Runner {
     #[allow(clippy::too_many_arguments)]
     async fn images_gallery(
         &self,
+        slot: usize,
         game: &Game,
         allow_approved: bool,
         run_id: u64,
@@ -965,6 +966,9 @@ impl Runner {
         };
         let mut strip = crate::player::strip::Strip::new(engine);
         strip.keep_on_disk(run_dir(self.browsers.data_dir(), run_id).join("art"));
+        // the local models look at each picture while the next ones download
+        let checks = Arc::new(crate::player::strip::Background::start(vision.clone()));
+        strip.background = Some(checks.clone());
         let http = crate::art::client()?;
         let restored = match picks {
             Images::Renpy(p) => {
@@ -985,6 +989,19 @@ impl Runner {
             ai_client.refresh_caps().await;
         }
         phase("choosing");
+        // how far the local models are, on the worker's card
+        let card = |segment: Option<String>| {
+            let progress = Progress { engine: engine.into(), distinct: fetched as u32, segment, ..Default::default() };
+            let _ = self.events.send(Event::Progress { slot, game_id: game.id, progress, restored: restored as u32, ai_calls: 0 });
+        };
+        while let Some((n, of)) = checks.waiting() {
+            anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+            card(Some(format!("checking {n} of {of} images")));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        drop(checks);
+        let checked = t0.elapsed().as_secs();
+        card(Some("Claude picks the best".into()));
         let judge = async {
             if game.captured >= 10 {
                 judge_gallery(&self.api, vision, &ai_client, &settings, Some(run_id), game, tee).await
@@ -995,6 +1012,8 @@ impl Runner {
         let ((mut picked, mut choice), old) = tokio::join!(choose_gallery(&strip, vision, &ai_client, &settings, Some(run_id), game, tee), judge);
         let records = choice.as_object_mut().and_then(|o| o.remove("records"));
         phase("uploading");
+        card(None);
+        let chosen = t0.elapsed().as_secs();
         crate::border::crop_picks(&strip, &mut picked, tee);
         let kept = picked.len();
         let better = beats_old(old, game, kept, &mut choice, tee);
@@ -1004,7 +1023,7 @@ impl Runner {
                 tee(format!("[pick] candidates not saved: {e}"));
             }
         }
-        tee(format!("[art] {kept} picked of {fetched} in {}s", t0.elapsed().as_secs()));
+        tee(format!("[art] {kept} picked of {fetched} in {}s (fetched and checked {checked}s, chosen {}s, uploaded {}s)", t0.elapsed().as_secs(), chosen - checked, t0.elapsed().as_secs() - chosen));
         let summary = json!({ "url": url, "engine": engine, "source": "art", "art fetched": fetched, "files restored": restored, "uploaded": uploaded, "choosing": choice });
         Ok(ImagesResult { kept, uploaded, kept_existing, summary })
     }
@@ -1647,9 +1666,34 @@ pub async fn choose_gallery(
         // local models could not read is rated
         let to_rate: Vec<usize> = (0..n).filter(|&i| !mosaic[i] && analyses[i].as_ref().map(|a| local_open(a)).unwrap_or(true)).collect();
         let mut ratings: Vec<Option<curate::Rating>> = vec![None; n];
+        let mut women_made: std::collections::HashMap<(usize, usize), Option<Vec<f32>>> = Default::default();
         if settings.claude && !to_rate.is_empty() {
             let pics: Vec<image::DynamicImage> = to_rate.iter().map(|&i| img_of(i)).collect();
-            for (&i, r) in to_rate.iter().zip(curate::rate(ai, run_id, &game.name, &pics, 640, log).await) {
+            // while Claude rates them, the women's features (needed below, 1-3 s each) are
+            // made here; what is not ready when its answers are in is made below
+            let rated = AtomicBool::new(false);
+            let rate = async {
+                let r = curate::rate(ai, run_id, &game.name, &pics, 640, log).await;
+                rated.store(true, Ordering::Relaxed);
+                r
+            };
+            let features = async {
+                let mut made = std::collections::HashMap::new();
+                for &i in &to_rate {
+                    let (Some(a), Some(img)) = (analyses[i].as_ref(), full[i].as_ref()) else { continue };
+                    for (k, p) in a.women().into_iter().enumerate() {
+                        if rated.load(Ordering::Relaxed) {
+                            return made;
+                        }
+                        let (v, im, p) = (vision.clone(), img.clone(), p.clone());
+                        made.insert((i, k), tokio::task::spawn_blocking(move || v.ccip_for(&im, &p).ok()).await.ok().flatten());
+                    }
+                }
+                made
+            };
+            let (rs, made) = tokio::join!(rate, features);
+            women_made = made;
+            for (&i, r) in to_rate.iter().zip(rs) {
                 ratings[i] = r;
             }
         }
@@ -1741,7 +1785,7 @@ pub async fn choose_gallery(
         let mut crops: Vec<(usize, vz::Person, image::DynamicImage)> = Vec::new();
         for c in cands.iter().filter(|c| select::reject(c).is_none()) {
             let (Some(a), Some(img)) = (analyses[c.id].as_ref(), full[c.id].as_ref()) else { continue };
-            for p in a.women() {
+            for (k, p) in a.women().into_iter().enumerate() {
                 if crops.len() >= 60 {
                     break;
                 }
@@ -1753,9 +1797,13 @@ pub async fn choose_gallery(
                     continue;
                 }
                 let mut p = p.clone();
-                let (v, im) = (vision.clone(), img.clone());
-                let pp = p.clone();
-                p.ccip = tokio::task::spawn_blocking(move || v.ccip_for(&im, &pp).ok()).await.ok().flatten();
+                p.ccip = match women_made.remove(&(c.id, k)) {
+                    Some(f) => f,
+                    None => {
+                        let (v, im, pp) = (vision.clone(), img.clone(), p.clone());
+                        tokio::task::spawn_blocking(move || v.ccip_for(&im, &pp).ok()).await.ok().flatten()
+                    }
+                };
                 crops.push((c.id, p, img.crop_imm(x0, y0, cw, ch)));
             }
         }

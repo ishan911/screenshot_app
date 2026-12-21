@@ -188,16 +188,17 @@ async fn main() -> Result<()> {
         Cmd::Art { url, out, keep, models } => {
             std::fs::create_dir_all(out)?;
             let log: screens_core::Log = Arc::new(|l: String| println!("{l}"));
+            let models = match models { Some(m) => m.clone(), None => screens_core::vision::ensure_models(&dir, |_, _| {}).await? };
+            let vision = Arc::new(tokio::task::spawn_blocking(move || screens_core::vision::Vision::load(&models)).await??);
             let mut strip = screens_core::player::strip::Strip::new("renpy");
             strip.keep_on_disk(out.join("candidates"));
+            strip.background = Some(Arc::new(screens_core::player::strip::Background::start(vision.clone())));
             let t0 = std::time::Instant::now();
             let Some(got) = screens_core::art::gather(url, &mut strip, &log).await? else {
                 println!("RESULT no image list");
                 return Ok(());
             };
             println!("[art] {got} distinct in {}s", t0.elapsed().as_secs());
-            let models = match models { Some(m) => m.clone(), None => screens_core::vision::ensure_models(&dir, |_, _| {}).await? };
-            let vision = Arc::new(tokio::task::spawn_blocking(move || screens_core::vision::Vision::load(&models)).await??);
             let server = std::env::var("SCREENS_SERVER").unwrap_or_else(|_| "https://dev.bestfreesexgames.com".into());
             let token = std::env::var("SCREENS_TOKEN").map_err(|_| anyhow::anyhow!("art needs SCREENS_TOKEN"))?;
             let ai = screens_core::ai_client::AiClient::new(Api::new(&server, &token)?, Default::default());

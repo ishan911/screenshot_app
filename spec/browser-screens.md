@@ -357,13 +357,15 @@ screenshots at once (the header's Images only, `images_auto`; none twice), kept 
 beside the workers that play, with no Chrome; started on its own it plays nothing and
 stops when the queue is empty. The images are chosen with the local models and
 Claude and uploaded by the same rules as a run's (outcome `art`; approved games too,
-as Play now). Nothing is played or repaired: the game stays in the app's Images only
+as Play now). The fetch stops at 60
+distinct pictures (`art::WANT`; 160 took the local models 2.5-15 min a game), looked at
+while the next ones download. Nothing is played or repaired: the game stays in the app's Images only
 list, to be queued for a full run, until one is done there. The server counts it as a
 run, so the automatic fill leaves the game alone for `cooldown_days`: a full run has
 to be queued. A game with no image list is marked so and leaves no run on the server.
 Twine and RPG Maker games too (`art_lists.rs`, 2026-12-21): a Twine page names all its
 images, RPG Maker's event files the pictures they show (scrambled ones read with the
-key in System.json). No sizes are given: up to 320 are tried, for 100 solid scenes of
+key in System.json). No sizes are given: up to 320 are tried, for 60 solid scenes of
 600x337 or more, wider than high. Of 19 Twine games checked, 13 had 15+ of 30 images
 failing, real 404s on our CDN (the mirror's download never met them): the wanted ones
 are asked from the original through `repair`. RPG Maker pictures are often characters

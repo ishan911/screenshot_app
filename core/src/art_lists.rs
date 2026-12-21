@@ -8,7 +8,7 @@
 //! while playing, which mends the game too. Read until enough are full-screen scenes.
 
 use crate::api::Api;
-use crate::art::{base_of, picture, scene_name, spread, Art};
+use crate::art::{base_of, picture, scene_name, spread, Art, WANT};
 use crate::player::strip::{ShotInfo, Strip};
 use crate::tab::Grab;
 use crate::Log;
@@ -18,9 +18,8 @@ use futures::StreamExt;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// Images tried per game, and the distinct scenes that are enough.
+/// Images tried per game, until WANT distinct scenes are in.
 const TRY: usize = 320;
-const WANT: usize = 100;
 /// Downloaded together, then the missing ones asked from the original.
 const CHUNK: usize = 40;
 /// The server copies them one after another: small asks, each answered in time.

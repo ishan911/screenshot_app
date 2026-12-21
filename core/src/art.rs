@@ -17,8 +17,11 @@ use std::io::Read;
 const LIST: &str = "game/renpyweb_remote_files.txt";
 /// The biggest game.zip downloaded for its list (the largest seen: 85 MB).
 const MAX_ZIP: u64 = 200 << 20;
-/// Images fetched for the choice (the play pool is 120 distinct shots).
+/// Images fetched for the choice at most.
 pub const FETCH: usize = 160;
+/// Distinct pictures that are enough to choose 15 from: the fetch stops there. Each is
+/// analysed by the local models at 1.5-7 s; up to 160 took 2.5-15 min a game.
+pub const WANT: usize = 60;
 /// A layer, not a picture: this share of its pixels (partly) transparent.
 const SEE_THROUGH: f64 = 0.02;
 
@@ -213,7 +216,8 @@ pub fn picture(bytes: &[u8]) -> Option<image::DynamicImage> {
     Some(image::DynamicImage::ImageRgb8(img.to_rgb8()))
 }
 
-/// The sample fetched into `strip` (its dupe and blank checks apply) at 8 at a time.
+/// The sample fetched into `strip` (its dupe and blank checks apply) at 8 at a time, until
+/// WANT distinct ones are in (the sample's order is spread over the game's folders).
 /// How many arrived as pictures.
 pub async fn fetch(http: &reqwest::Client, play_url: &str, picks: &[Art], strip: &mut Strip, log: &Log) -> usize {
     use futures::StreamExt;
@@ -239,16 +243,21 @@ pub async fn fetch(http: &reqwest::Client, play_url: &str, picks: &[Art], strip:
     }))
     .buffered(8);
     let mut gets = std::pin::pin!(gets);
-    let mut n = 0;
+    let (mut n, mut tried) = (0, 0);
+    let before = strip.shots.len();
     let quiet: Log = std::sync::Arc::new(|_| {});
     // each into the strip as it comes (160 full-screen pictures held at once: ~1 GB)
     while let Some(got) = gets.next().await {
+        tried += 1;
         let Some((a, g)) = got else { continue };
         n += 1;
         let info = ShotInfo { clean: true, cg: true, place: Some(a.path.clone()), meta: Some(serde_json::json!({ "art": a.path })), ..Default::default() };
         strip.add(g, info, &quiet);
+        if strip.shots.len() - before >= WANT {
+            break;
+        }
     }
-    log(format!("[art] {n} of {} fetched as pictures, {} distinct", picks.len(), strip.shots.len()));
+    log(format!("[art] {n} of {tried} fetched as pictures ({} in the sample), {} distinct", picks.len(), strip.shots.len() - before));
     n
 }
 

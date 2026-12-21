@@ -48,6 +48,11 @@ pub struct Kept {
 /// analysed on a thread of its own while the game goes on, so choosing has little left.
 pub struct Background {
     tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<(u32, u64, image::DynamicImage)>>>,
+    /// pictures handed over, and analysed (or unreadable)
+    sent: std::sync::atomic::AtomicUsize,
+    handled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// dropped: what is left in the queue is not wanted
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     done: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, (u64, crate::vision::Analysis)>>>,
 }
@@ -57,26 +62,43 @@ impl Background {
         let (tx, rx) = std::sync::mpsc::channel::<(u32, u64, image::DynamicImage)>();
         let done: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, (u64, crate::vision::Analysis)>>> = Default::default();
         let out = done.clone();
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (count, end) = (handled.clone(), cancel.clone());
         let handle = std::thread::Builder::new()
             .name("screens-vision".into())
             .spawn(move || {
                 for (order, gen, img) in rx {
+                    if end.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                     if let Ok(a) = vision.analyze(&img) {
                         let mut d = out.lock().unwrap();
                         if d.get(&order).map(|(g, _)| *g < gen).unwrap_or(true) {
                             d.insert(order, (gen, a));
                         }
                     }
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             })
             .ok();
-        Background { tx: std::sync::Mutex::new(Some(tx)), handle: std::sync::Mutex::new(handle), done }
+        Background { tx: std::sync::Mutex::new(Some(tx)), sent: Default::default(), handled, cancel, handle: std::sync::Mutex::new(handle), done }
     }
 
     fn send(&self, order: u32, gen: u64, img: image::DynamicImage) {
         if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            // the models look at 1280 px at most: a queue of full pictures takes gigabytes
+            let img = if img.width().max(img.height()) > 1280 { img.resize(1280, 1280, image::imageops::FilterType::Triangle) } else { img };
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let _ = tx.send((order, gen, img));
         }
+    }
+
+    /// (analysed, handed over) while pictures wait; None when none does.
+    pub fn waiting(&self) -> Option<(usize, usize)> {
+        let (n, of) = (self.handled.load(std::sync::atomic::Ordering::Relaxed), self.sent.load(std::sync::atomic::Ordering::Relaxed));
+        let alive = self.handle.lock().unwrap().as_ref().is_some_and(|h| !h.is_finished());
+        (alive && n < of).then_some((n, of))
     }
 
     /// No more pictures: waits for the queue to drain (blocking), then the analyses by
@@ -87,6 +109,12 @@ impl Background {
             let _ = h.join();
         }
         std::mem::take(&mut *self.done.lock().unwrap())
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

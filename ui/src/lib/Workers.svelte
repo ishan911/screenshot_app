@@ -44,14 +44,14 @@
         {#if w.frame}
           <img src={w.frame} alt="" class="h-full w-full object-cover" />
         {:else}
-          <div class="grid h-full place-items-center text-xs text-zinc-600">{w.phase || 'starting'}</div>
+          <div class="grid h-full place-items-center text-xs text-zinc-600">{(w.slot >= IMAGE_SLOT && w.segment) || w.phase || 'starting'}</div>
         {/if}
         {#if !w.phase.startsWith('failed')}
           <span class="chip absolute left-2 top-2 {phaseColor[w.phase] ?? 'bg-zinc-800 text-zinc-300'}">{w.phase}</span>
         {/if}
         <span class="chip absolute right-2 top-2 bg-black/60 text-zinc-300">{w.slot >= IMAGE_SLOT ? 'images only' : `worker ${w.slot + 1}`}</span>
         {#if w.gameId}
-          <span class="chip absolute bottom-2 right-2 bg-black/70 font-mono tabular-nums text-zinc-100" title="time on this game">⏱ {clock(now - w.startedAt)}</span>
+          <span class="chip absolute bottom-2 right-2 bg-black/70 font-mono tabular-nums text-zinc-100" title={w.slot >= IMAGE_SLOT ? 'time on this game: downloading, checking, choosing and uploading its images (it is not played)' : 'time on this game'}>⏱ {clock(now - w.startedAt)}</span>
         {/if}
       </div>
       <div class="p-2.5">
@@ -61,7 +61,7 @@
           <span title="dialogue lines">💬 {w.lines}</span>
           <span title="files restored">🛠 {w.restored}</span>
           <span title="AI calls">✨ {w.aiCalls}</span>
-          {#if w.segment}<span title="the run's part: the opening, then later parts (skip: playing on without shots)">⏩ {w.segment}</span>{/if}
+          {#if w.segment && w.slot < IMAGE_SLOT}<span title="the run's part: the opening, then later parts (skip: playing on without shots)">⏩ {w.segment}</span>{/if}
         </div>
         {#if w.phase.startsWith('failed')}
           <p class="mt-1.5 line-clamp-3 text-[11px] leading-snug text-rose-300">{w.phase}</p>
