@@ -350,6 +350,19 @@ count rule above decides.
 Admin uploads are never touched either way, and the namer's alt text goes only on
 the run's own shots.
 
+**Images only.** A Ren'Py web build's own art (`art.rs`) without playing the game:
+picked in the app's games list, kept in a queue on that computer
+(`images-queue.json`), apart from the server's play queue. Two games at a time,
+beside the workers that play, with no Chrome; started on its own it plays nothing and
+stops when the queue is empty. The images are chosen with the local models and
+Claude and uploaded by the same rules as a run's (outcome `art`; approved games too,
+as Play now). Nothing is played or repaired: the game stays in the app's Images only
+list, to be queued for a full run, until one is done there. The server counts it as a
+run, so the automatic fill leaves the game alone for `cooldown_days`: a full run has
+to be queued. A game with no image list is marked so and leaves no run on the server.
+One game's images and its full run never run at the same time on one computer; two
+computers do not know of each other's images.
+
 **Repair aliases.** `repair` takes `aliases: {path: other file}` (Jev's
 `pick_alias`: the same asset under another name) for a file neither the original
 nor the mirror has; the alias is copied under the asked name.

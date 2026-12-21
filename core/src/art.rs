@@ -224,10 +224,12 @@ pub async fn fetch(http: &reqwest::Client, play_url: &str, picks: &[Art], strip:
         }
     }))
     .buffered(8);
-    let got: Vec<Option<(Art, Grab)>> = gets.collect().await;
+    let mut gets = std::pin::pin!(gets);
     let mut n = 0;
     let quiet: Log = std::sync::Arc::new(|_| {});
-    for (a, g) in got.into_iter().flatten() {
+    // each into the strip as it comes (160 full-screen pictures held at once: ~1 GB)
+    while let Some(got) = gets.next().await {
+        let Some((a, g)) = got else { continue };
         n += 1;
         let info = ShotInfo { clean: true, cg: true, place: Some(a.path.clone()), meta: Some(serde_json::json!({ "art": a.path })), ..Default::default() };
         strip.add(g, info, &quiet);
@@ -248,24 +250,24 @@ pub fn client() -> Result<reqwest::Client> {
 /// What to fetch for this game: Some(sample) when it is a Ren'Py web build with an image
 /// list and full-screen scenes in it, None otherwise.
 pub async fn plan(play_url: &str, log: &Log) -> Option<Vec<Art>> {
-    let http = client().ok()?;
-    let all = match list(&http, play_url).await {
-        Ok(Some(a)) => a,
-        Ok(None) => return None,
-        Err(e) => {
-            log(format!("[art] the image list: {e:#}"));
-            return None;
-        }
-    };
+    find(play_url, log).await.unwrap_or_else(|e| {
+        log(format!("[art] the image list: {e:#}"));
+        None
+    })
+}
+
+/// `plan`, with a failed download told apart from a game with no list.
+pub async fn find(play_url: &str, log: &Log) -> Result<Option<Vec<Art>>> {
+    let Some(all) = list(&client()?, play_url).await? else { return Ok(None) };
     let size = screen_size(&all);
     let picks = sample(&all, FETCH);
     log(format!(
-        "[art] {} images listed, screen {}, {} to fetch after play",
+        "[art] {} images listed, screen {}, {} to fetch",
         all.len(),
         size.map(|(w, h)| format!("{w}x{h}")).unwrap_or_else(|| "unknown".into()),
         picks.len()
     ));
-    (!picks.is_empty()).then_some(picks)
+    Ok((!picks.is_empty()).then_some(picks))
 }
 
 /// The game's art into `strip` (CLI `art`): Some(distinct) when it is a Ren'Py web build

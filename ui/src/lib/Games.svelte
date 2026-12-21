@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  import { app, call, fmtAgo, toast, type GameRow } from './state.svelte'
+  import Images from './Images.svelte'
+  import { app, call, fmtAgo, imagesOnly, toast, type GameRow } from './state.svelte'
 
   let { onopen }: { onopen: (id: number) => void } = $props()
 
@@ -31,6 +32,9 @@
   type Broken = { game_id: number; name: string; missing: string[]; reason: string | null; runs: number; flagged_at: string | null }
   let broken = $state<Broken[]>([])
   let showBroken = $state(false)
+  // the "Images only" list (its games' names: a selection may span pages)
+  let showImages = $state(false)
+  let imagesCount = $state(0)
   async function loadBroken() {
     try {
       broken = (await invoke<{ data: Broken[] }>('broken')).data
@@ -181,10 +185,16 @@
   }
 
   async function playNow() {
-    await call('play_now', { ids: [...selected] })
+    if ((await call('play_now', { ids: [...selected] })) === undefined) return
     toast(`${selected.size} game(s) will play next on this computer.`)
     app.running = true
+    app.imagesOnly = false
     selected = new Set()
+  }
+
+  async function imagesSel() {
+    const names = new Map(rows.map((r) => [r.id, r.name]))
+    if (await imagesOnly([...selected].map((id) => ({ id, name: names.get(id) ?? `Game #${id}` })))) selected = new Set()
   }
 
   const arrow = (s: Sort) => (sort === s ? (dir === 'asc' ? '↑' : '↓') : '')
@@ -215,16 +225,24 @@
     <button
       class="rounded px-2 py-1 text-sm {showBroken ? 'bg-rose-500/20 text-rose-200' : broken.length ? 'text-rose-300 hover:bg-zinc-800' : 'text-zinc-500 hover:bg-zinc-800'}"
       title="Games skipped because their original is missing game files too"
-      onclick={() => (showBroken = !showBroken)}>Broken at the source ({broken.length})</button>
+      onclick={() => { showBroken = !showBroken; showImages = false }}>Broken at the source ({broken.length})</button>
+    <button
+      class="rounded px-2 py-1 text-sm {showImages ? 'bg-brand-600/20 text-brand-100' : 'text-zinc-400 hover:bg-zinc-800'}"
+      title="Games whose own images are fetched without playing them; send them to a full run from here"
+      onclick={() => { showImages = !showImages; showBroken = false }}>Images only ({imagesCount})</button>
     <span class="ml-auto text-sm text-zinc-500">{total.toLocaleString()} games</span>
-    {#if selected.size}
+    {#if selected.size && !showImages && !showBroken}
       <span class="text-sm text-zinc-300">{selected.size} selected</span>
+      <button class="btn-ghost" title="Fetch the games' own art (Ren'Py web games) on this computer, without playing them. A separate queue: each can still be queued for a full run." onclick={imagesSel}>🖼 Images only</button>
       <button class="btn-ghost" onclick={queueSel}>Queue</button>
       <button class="btn-primary" onclick={playNow}>▶ Play now</button>
     {/if}
   </div>
 
-  {#if showBroken}
+  <Images shown={showImages} {onopen} bind:count={imagesCount} />
+  {#if showImages}
+    <!-- the list above -->
+  {:else if showBroken}
   <div class="min-h-0 flex-1 overflow-auto p-4">
     <p class="mb-3 text-xs text-zinc-400">Not played: auto-repair asked the original for these files and it does not have them either, and the run did not play. Re-upload the game, then Play again.</p>
     {#each broken as b (b.game_id)}

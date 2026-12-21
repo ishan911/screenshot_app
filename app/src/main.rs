@@ -8,6 +8,7 @@
 use anyhow::{anyhow, Context, Result};
 use screens_core::api::{Api, GamePage};
 use screens_core::chrome;
+use screens_core::images::{self, ImageQueue};
 use screens_core::worker::{self, Runner};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -92,6 +93,10 @@ struct Inner {
 
 struct App {
     inner: Mutex<Inner>,
+    /// held while a runner starts: Start and Images only pressed together make one
+    starting: Mutex<()>,
+    /// the "Images only" queue, saved in the app's folder
+    images: Arc<ImageQueue>,
     dir: PathBuf,
 }
 
@@ -197,6 +202,8 @@ async fn load(app: State<'_, App>) -> Result<Value, String> {
         "config": inner.config,
         "connected": inner.api.is_some(),
         "running": inner.runner.as_ref().map(|r| !r.stop.load(Ordering::Relaxed)).unwrap_or(false),
+        // running for the images queue alone: no game is played
+        "images_only": inner.runner.as_ref().map(|r| !r.play.load(Ordering::Relaxed)).unwrap_or(false),
         "paused": inner.runner.as_ref().map(|r| r.paused.load(Ordering::Relaxed)).unwrap_or(false),
         "version": env!("CARGO_PKG_VERSION"),
         // whether this machine has its own keys (never the keys themselves)
@@ -257,14 +264,8 @@ async fn queue(app: State<'_, App>, ids: Vec<u64>) -> Result<u64, String> {
 /// Play these next on this machine, before the queue.
 #[tauri::command]
 async fn play_now(app_handle: AppHandle, app: State<'_, App>, ids: Vec<u64>) -> Result<(), String> {
-    let runner = { app.inner.lock().await.runner.clone() };
-    let runner = match runner {
-        Some(r) if !r.stop.load(Ordering::Relaxed) => r,
-        _ => {
-            start_runner(&app_handle, &app).await.map_err(err)?;
-            app.inner.lock().await.runner.clone().ok_or("could not start")?
-        }
-    };
+    start_runner(&app_handle, &app, true).await.map_err(err)?;
+    let runner = app.inner.lock().await.runner.clone().ok_or("could not start")?;
     // a game already waiting is not added twice (Play now pressed again)
     let mut local = runner.local.lock().unwrap();
     for id in ids.into_iter().rev() {
@@ -273,6 +274,44 @@ async fn play_now(app_handle: AppHandle, app: State<'_, App>, ids: Vec<u64>) -> 
         }
     }
     Ok(())
+}
+
+/// "Images only": these games' own art fetched with no play, from this computer's
+/// images queue. Starts the app for it if nothing runs (and plays no game then).
+#[tauri::command]
+async fn images_add(app_handle: AppHandle, app: State<'_, App>, games: Vec<(u64, String)>) -> Result<usize, String> {
+    api(&app).await?;
+    let n = app.images.add(games);
+    start_runner(&app_handle, &app, false).await.map_err(|e| format!("{e:#}"))?;
+    Ok(n)
+}
+
+#[tauri::command]
+async fn images_list(app: State<'_, App>) -> Result<Vec<images::Item>, String> {
+    Ok(app.images.list())
+}
+
+#[tauri::command]
+async fn images_remove(app: State<'_, App>, ids: Vec<u64>) -> Result<(), String> {
+    app.images.remove(&ids);
+    Ok(())
+}
+
+/// The full run of games in the images list, through the server's queue. How many it took
+/// (it takes no approved game).
+#[tauri::command]
+async fn images_full_run(app: State<'_, App>, ids: Vec<u64>) -> Result<u64, String> {
+    let api = api(&app).await?;
+    let mut queued = 0;
+    // the server takes at most 500 a call
+    for part in ids.chunks(500) {
+        let n = api.queue(part).await.map_err(err)?;
+        queued += n;
+        if n == part.len() as u64 {
+            app.images.set_full_queued(part);
+        }
+    }
+    Ok(queued)
 }
 
 #[tauri::command]
@@ -297,12 +336,22 @@ async fn ai_usage(app: State<'_, App>) -> Result<Value, String> {
     api(&app).await?.ai_usage().await.map_err(err)
 }
 
-async fn start_runner(handle: &AppHandle, app: &App) -> Result<()> {
-    let (api, settings) = {
-        let inner = app.inner.lock().await;
-        if inner.runner.as_ref().map(|r| !r.stop.load(Ordering::Relaxed)).unwrap_or(false) {
+/// `play`: games are played (one already running for images only starts playing too);
+/// else only the images queue runs, and the runner stops when that is empty.
+async fn start_runner(handle: &AppHandle, app: &App, play: bool) -> Result<()> {
+    let _one = app.starting.lock().await;
+    let running = app.inner.lock().await.runner.clone().filter(|r| !r.stop.load(Ordering::SeqCst));
+    if let Some(r) = running {
+        if !play || r.play.load(Ordering::SeqCst) {
             return Ok(());
         }
+        r.browsers.for_slot(0).await?;
+        if app.images.start_play(&r.play, &r.stop) {
+            return Ok(());
+        }
+    }
+    let (api, settings) = {
+        let inner = app.inner.lock().await;
         (inner.api.clone().ok_or_else(|| anyhow!("not connected"))?, App::settings(&inner.config))
     };
     let h = handle.clone();
@@ -319,9 +368,11 @@ async fn start_runner(handle: &AppHandle, app: &App) -> Result<()> {
     let browsers = chrome::Browsers::new(exe, app.dir.clone(), !settings.show);
     browsers.set_per_chrome(settings.games_per_chrome.unwrap_or_else(chrome::Browsers::default_per_chrome));
     // the first worker's Chrome now: a launch problem shows on Start, not later
-    browsers.for_slot(0).await?;
+    if play {
+        browsers.for_slot(0).await?;
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let runner = Runner::new(api, browsers, settings, tx);
+    let runner = Runner::new(api, browsers, settings, tx).with_images(app.images.clone(), play);
     let h = handle.clone();
     let logs = app.dir.join("logs");
     tokio::spawn(async move {
@@ -349,7 +400,12 @@ async fn start_runner(handle: &AppHandle, app: &App) -> Result<()> {
     let h = handle.clone();
     let task = tokio::spawn(async move {
         r.clone().run().await;
-        let _ = h.emit("stopped", json!({}));
+        // not when another runner has started since (this one ended by itself)
+        let app = h.state::<App>();
+        let current = app.inner.lock().await.runner.clone();
+        if current.is_none_or(|c| Arc::ptr_eq(&c, &r)) {
+            let _ = h.emit("stopped", json!({}));
+        }
     });
     let mut inner = app.inner.lock().await;
     inner.runner = Some(runner);
@@ -370,7 +426,7 @@ fn file_log(dir: &std::path::Path, line: &str) {
 #[tauri::command]
 async fn start(handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
     file_log(&app.dir, "[app] start");
-    start_runner(&handle, &app).await.map_err(|e| {
+    start_runner(&handle, &app, true).await.map_err(|e| {
         let why = format!("{e:#}");
         file_log(&app.dir, &format!("[app] could not start: {why}"));
         why
@@ -490,7 +546,8 @@ fn main() {
             let config: Config = std::fs::read(dir.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
             let api = (!config.server.is_empty()).then(|| token_for(&config.server).and_then(|t| Api::new(&config.server, &t).ok())).flatten();
             let autostart = config.autostart && api.is_some();
-            app.manage(App { inner: Mutex::new(Inner { config, api, runner: None, run_task: None }), dir });
+            let images = Arc::new(ImageQueue::load(dir.join("images-queue.json")));
+            app.manage(App { inner: Mutex::new(Inner { config, api, runner: None, run_task: None }), starting: Mutex::new(()), images, dir });
 
             let h = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
@@ -507,14 +564,14 @@ fn main() {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let app = h.state::<App>();
-                    if let Err(e) = start_runner(&h, &app).await {
+                    if let Err(e) = start_runner(&h, &app, true).await {
                         let _ = h.emit("screens", json!({ "type": "log", "slot": 0, "line": format!("could not start: {e}") }));
                     }
                 });
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![load, connect, disconnect, games, queue, play_now, ai_usage, screenshots, broken, unbreak, start, pause, stop, save_config, open_logs, save_ai_key, remove_ai_key, test_ai_key])
+        .invoke_handler(tauri::generate_handler![load, connect, disconnect, games, queue, play_now, images_add, images_list, images_remove, images_full_run, ai_usage, screenshots, broken, unbreak, start, pause, stop, save_config, open_logs, save_ai_key, remove_ai_key, test_ai_key])
         .build(tauri::generate_context!())
         .expect("error while building the app")
         .run(|handle, event| {

@@ -71,6 +71,8 @@ export const app = $state({
   ready: false,
   connected: false,
   running: false,
+  // running for the images queue alone: no game is played
+  imagesOnly: false,
   paused: false,
   version: '',
   config: null as Config | null,
@@ -153,8 +155,8 @@ export function toast(text: string) {
 }
 
 export async function refresh() {
-  const s = await invoke<{ config: Config; connected: boolean; running: boolean; paused: boolean; version: string; ai_keys: { jev: boolean; claude: boolean } }>('load')
-  Object.assign(app, { config: s.config, connected: s.connected, running: s.running, paused: s.paused, version: s.version, aiKeys: s.ai_keys, ready: true })
+  const s = await invoke<{ config: Config; connected: boolean; running: boolean; images_only: boolean; paused: boolean; version: string; ai_keys: { jev: boolean; claude: boolean } }>('load')
+  Object.assign(app, { config: s.config, connected: s.connected, running: s.running, imagesOnly: s.running && s.images_only, paused: s.paused, version: s.version, aiKeys: s.ai_keys, ready: true })
   if (s.connected) loadUsage()
 }
 
@@ -297,6 +299,7 @@ export async function listenAll() {
   })
   await listen('stopped', () => {
     app.running = false
+    app.imagesOnly = false
     app.workers = {}
   })
   await listen<any>('connected', ({ payload }) => {
@@ -307,6 +310,20 @@ export async function listenAll() {
       toast(`Could not connect: ${payload.error}`)
     }
   })
+}
+
+/** Slot numbers from here are the images lanes (worker.rs IMAGE_SLOT), not players. */
+export const IMAGE_SLOT = 1000
+
+/** "Images only": the games' own art, no play. Starts the app for it when nothing runs. */
+export async function imagesOnly(games: { id: number; name: string }[]) {
+  const wasRunning = app.running
+  const n = await call<number>('images_add', { games: games.map((g) => [g.id, g.name]) })
+  if (n === undefined) return false
+  if (!wasRunning) Object.assign(app, { imagesOnly: true, paused: false, startError: '' })
+  app.running = true
+  toast(`${n} game(s) added to Images only: fetched on this computer, not played.`)
+  return true
 }
 
 export function fmtAgo(iso: string | null | undefined) {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  import { app, call, gameLog, LOG_KEEP, toast } from './state.svelte'
+  import { app, call, gameLog, imagesOnly, LOG_KEEP, toast } from './state.svelte'
 
   let { gameId, onclose }: { gameId: number; onclose: () => void } = $props()
 
@@ -69,7 +69,9 @@
   })
 
   async function replay() {
-    await call('play_now', { ids: [gameId] })
+    if ((await call('play_now', { ids: [gameId] })) === undefined) return
+    app.imagesOnly = false
+    app.running = true
     toast('It will play again next on this computer.')
   }
 
@@ -91,6 +93,7 @@
         {:else}not played in this session{/if}
       </p>
     </div>
+    <button class="btn-ghost" title="Fetch the game's own art (Ren'Py web games) without playing it" onclick={() => imagesOnly([{ id: gameId, name }])}>🖼 Images only</button>
     <button class="btn-ghost" onclick={replay}>↻ Play again</button>
     <button class="btn-ghost" onclick={openAdmin}>Open in admin</button>
     <button class="btn-ghost" title="Close (Esc)" onclick={onclose}>✕</button>

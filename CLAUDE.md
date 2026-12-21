@@ -29,6 +29,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | The game's own frame around inset art, cut off the picks before upload (and plain dark letterbox / pillarbox bars); an old gallery's framed shots not counted good (pure, tested) | `border.rs` (`crop_picks`, `same_frame`, `black_border`, `framed`; `framed` used by `judge_gallery` in `worker.rs`) | | screens-jev-rules.md G "The game's own frame" |
 | Shots taken mid-pixellate (a mosaic of square blocks): never picked, not counted good in an old gallery (pure, tested) | `mosaic.rs` (`pixelated`; set on `select::Candidate.pixelated` in `worker.rs`, rejected by `select::reject`) | | |
 | A Ren'Py web build's own art beside play: the image list in its game.zip, a spread sample of full-screen scenes (no layers, UI, info cards) fetched after a 3-minute play (`ART_PLAY_MINUTES`, for repairs) into the run's strip, chosen with its shots (pure parts tested) | `art.rs` (`list`, `sample`, `plan`, `fetch`; used in `play_run` in `worker.rs`, CLI `art`) | | |
+| "Images only": the same art with no play, from its own queue on this computer (images-queue.json, not the server's play queue; 2 lanes beside the workers, slots from `IMAGE_SLOT`; a runner started for it alone plays nothing and stops when it is empty) | `images.rs` (`ImageQueue`, tested), `image_lane`, `images_run`, `images_gallery` in `worker.rs`; `images_*` commands in `app/src/main.rs`; `ui/src/lib/Images.svelte` | | browser-screens.md "Images only" |
 | Frame stats, reject, score, fingerprint (change both sides) | `shots.rs` | `screens.py` image checks (`frame_stats` … `score`) | |
 | OCR (text-heavy, error on frame; Start and choice menus read on screen when the Ren'Py bridge is off or silent) | `ocr.rs` (`find_start`, `find_choices`; used by `start_by_ocr` in `player/mod.rs`, `ocr_choice` in `player/generic.rs`) | `text_heavy`, `error_on_frame` | |
 | Jev / Claude look, play memory, doctor, namer | `ai.rs` (`look`, `act`, `remember`, `doctor`, `review_shots`) | `jev.py`, `navigator.py`, `doctor.py`, `namer.py`, `Session.remember/recall` | browser-screens.md AI sections |
@@ -46,7 +47,7 @@ Never search `target/`, `ui/node_modules/`, `bench/eval/.venv/`.
 | In-game scripts / word lists | `js.rs` + `js/screens.json` (**generated**: run `tools/sync_screens_js.py <pghub_scrapper>`, never hand-edit) | strings in `screens.py` | |
 | CLI (`run`, `play`, `try`, `art`, `smoke`, `eval`) | `bin/screens-app.rs` | `screens.py main`, `bench.py` | |
 | Tauri commands, keychain, settings file | `app/src/main.rs` | | |
-| Window UI | `ui/src/App.svelte`, `ui/src/lib/{Connect,Games,Workers,Drawer,Settings}.svelte`, state in `ui/src/lib/state.svelte.ts` | | |
+| Window UI | `ui/src/App.svelte`, `ui/src/lib/{Connect,Games,Images,Workers,Drawer,Settings}.svelte`, state in `ui/src/lib/state.svelte.ts` | | |
 | Gallery eval tools | `bench/eval/tools/*.py`, `core/examples/vision_speed.rs` | | |
 | Frame-judging parity vs Python | `tools/shots_parity.py`, `core/tests/parity.rs` | | |
 

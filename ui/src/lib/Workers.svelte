@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from './state.svelte'
+  import { app, IMAGE_SLOT } from './state.svelte'
 
   let { onopen, selected = null }: { onopen: (id: number) => void; selected?: number | null } = $props()
 
@@ -26,6 +26,7 @@
     playing: 'bg-emerald-500/20 text-emerald-300',
     healing: 'bg-amber-500/20 text-amber-300',
     naming: 'bg-fuchsia-500/20 text-fuchsia-300',
+    'fetching art': 'bg-emerald-500/20 text-emerald-300',
     choosing: 'bg-fuchsia-500/20 text-fuchsia-300',
     uploading: 'bg-brand-500/20 text-brand-100',
   }
@@ -48,7 +49,7 @@
         {#if !w.phase.startsWith('failed')}
           <span class="chip absolute left-2 top-2 {phaseColor[w.phase] ?? 'bg-zinc-800 text-zinc-300'}">{w.phase}</span>
         {/if}
-        <span class="chip absolute right-2 top-2 bg-black/60 text-zinc-300">worker {w.slot + 1}</span>
+        <span class="chip absolute right-2 top-2 bg-black/60 text-zinc-300">{w.slot >= IMAGE_SLOT ? 'images only' : `worker ${w.slot + 1}`}</span>
         {#if w.gameId}
           <span class="chip absolute bottom-2 right-2 bg-black/70 font-mono tabular-nums text-zinc-100" title="time on this game">⏱ {clock(now - w.startedAt)}</span>
         {/if}
@@ -91,6 +92,8 @@
             <div class="h-full rounded-full bg-brand-500 transition-[width] duration-300 ease-out" style="width: {pct}%"></div>
           </div>
         </div>
+      {:else if app.imagesOnly}
+        Fetching images only: no game is played. Press <b class="text-zinc-300">Start</b> to play the queue too.
       {:else if app.running}
         Starting Chrome and the first game…
       {:else}

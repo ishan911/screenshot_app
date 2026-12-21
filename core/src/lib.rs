@@ -12,6 +12,7 @@ pub mod border;
 pub mod chrome;
 pub mod curate;
 pub mod health;
+pub mod images;
 pub mod js;
 pub mod memory;
 pub mod monitor;

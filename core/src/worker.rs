@@ -5,6 +5,7 @@
 use crate::ai::{self, Tester};
 use crate::api::{Api, Claim, Game};
 use crate::chrome::{raw, Browsers, Tab};
+use crate::images::{self, ImageQueue};
 use crate::js;
 use crate::monitor::Monitor;
 use crate::player::{Helper, Outcome, Progress, Session};
@@ -23,6 +24,13 @@ use tokio::sync::mpsc;
 /// Minutes a game with its own art to fetch (art.rs) is played: for its health, its
 /// repairs and a few shots of play; the art fills the gallery.
 const ART_PLAY_MINUTES: u64 = 3;
+
+/// Games whose images are fetched at once ("Images only"), beside the ones playing: no
+/// Chrome, mostly downloads.
+const IMAGE_LANES: usize = 2;
+/// The image lanes' slot numbers, apart from the playing workers' (the window shows them
+/// as "images").
+pub const IMAGE_SLOT: usize = 1000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Settings {
@@ -146,6 +154,13 @@ pub struct Runner {
     pub helper: Option<Arc<dyn Helper>>,
     /// Games to play next on this machine ("Play now"), before the queue.
     pub local: Arc<Mutex<Vec<u64>>>,
+    /// off: only the images queue runs, no game is played (and it stops when that is empty)
+    pub play: Arc<AtomicBool>,
+    /// the "Images only" queue (images.rs); None: the CLI has none
+    pub images: Option<Arc<ImageQueue>>,
+    /// games whose images are being fetched now: a play of one waits for it
+    imaging: Arc<Mutex<std::collections::HashSet<u64>>>,
+    vision_asked: Arc<AtomicBool>,
     target: Arc<AtomicUsize>,
     /// what the games take now (bytes), and the limit, for the tuner
     mem_used: Arc<std::sync::atomic::AtomicU64>,
@@ -197,6 +212,10 @@ impl Runner {
             paused: Arc::default(),
             helper: None,
             local: Arc::default(),
+            play: Arc::new(AtomicBool::new(true)),
+            images: None,
+            imaging: Arc::default(),
+            vision_asked: Arc::default(),
             target: Arc::new(AtomicUsize::new(start)),
             mem_used: Arc::default(),
             mem_limit: Arc::default(),
@@ -214,18 +233,31 @@ impl Runner {
         Arc::new(r)
     }
 
+    /// With the "Images only" queue; `play` off: nothing else.
+    pub fn with_images(self: Arc<Self>, images: Arc<ImageQueue>, play: bool) -> Arc<Self> {
+        let mut r = Arc::try_unwrap(self).ok().expect("with_images before run");
+        r.images = Some(images);
+        r.play = Arc::new(AtomicBool::new(play));
+        Arc::new(r)
+    }
+
     /// Run until stopped: worker slots come and go as the target count changes.
     pub async fn run(self: Arc<Self>) {
         clean_old_runs(self.browsers.data_dir());
-        if self.settings.lock().unwrap().curate && self.vision.get().is_none() {
-            tokio::spawn(self.clone().load_vision());
+        if self.settings.lock().unwrap().curate {
+            self.ask_vision();
         }
+        let lanes: Vec<_> = self.images.iter().flat_map(|q| (0..IMAGE_LANES).map(|n| tokio::spawn(self.clone().image_lane(IMAGE_SLOT + n, q.clone())))).collect();
         let mut slots: Vec<Option<tokio::task::JoinHandle<()>>> = Vec::new();
         let tuner = tokio::spawn(self.clone().tune());
         let guard = tokio::spawn(self.clone().guard_memory());
         let watch = tokio::spawn(self.clone().watch_slots());
         while !self.stop.load(Ordering::Relaxed) {
-            let target = self.target.load(Ordering::Relaxed);
+            let playing = self.play.load(Ordering::Relaxed);
+            if let Some(q) = self.images.as_ref().filter(|_| !playing) {
+                q.stop_if_idle(&self.play, &self.stop);
+            }
+            let target = if playing { self.target.load(Ordering::Relaxed) } else { 0 };
             for slot in 0..target {
                 if slots.len() <= slot {
                     slots.push(None);
@@ -242,7 +274,7 @@ impl Runner {
         guard.abort();
         watch.abort();
         self.awake.set(false);
-        for h in slots.into_iter().flatten() {
+        for h in slots.into_iter().flatten().chain(lanes) {
             let _ = h.await;
         }
     }
@@ -269,6 +301,9 @@ impl Runner {
             self.mem_used.store(used, Ordering::Relaxed);
             self.mem_limit.store(limit, Ordering::Relaxed);
             let _ = self.events.send(Event::Memory { used_gb: memory::gb(used), limit_gb: memory::gb(limit) });
+            if !self.play.load(Ordering::Relaxed) {
+                continue; // images only: no game to take away
+            }
             let facts = format!("games take {:.1} GB, limit {:.1} GB", memory::gb(used), memory::gb(limit));
             let cap = game_cap(limit, self.target.load(Ordering::Relaxed));
             // a Chrome no slot uses (usize::MAX) counts in `used`, has no game to finish
@@ -377,6 +412,9 @@ impl Runner {
         let mut last_drop = std::time::Instant::now() - Duration::from_secs(600);
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
+            if !self.play.load(Ordering::Relaxed) {
+                continue;
+            }
             let (fixed, max) = {
                 let s = self.settings.lock().unwrap();
                 (s.workers, s.max_workers)
@@ -477,7 +515,7 @@ impl Runner {
         let mut idle_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let busy = !self.slot_state.lock().unwrap().is_empty();
+            let busy = !self.slot_state.lock().unwrap().is_empty() || !self.imaging.lock().unwrap().is_empty();
             // between two games a slot has none for a moment: let go only after 2 min idle
             idle_since = if busy { None } else { idle_since.or(Some(std::time::Instant::now())) };
             let keep = self.settings.lock().unwrap().keep_awake;
@@ -581,6 +619,14 @@ impl Runner {
                     }
                 })
             });
+            // its images are being fetched right now: two runs never write one gallery at
+            // once (the claim is ours meanwhile; the lane never takes a game in `playing`)
+            if self.imaging.lock().unwrap().contains(&game_id) {
+                log(format!("game {game_id}: its images are being fetched, playing it after that"));
+                while self.imaging.lock().unwrap().contains(&game_id) {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
             self.slot_state.lock().unwrap().insert(slot, SlotState { phase: "starting run".into(), active: std::time::Instant::now(), item_id: claim.item_id });
             let result = self.play_claim(slot, &claim, &log).await;
             self.slot_state.lock().unwrap().remove(&slot);
@@ -588,6 +634,9 @@ impl Runner {
                 h.abort();
             }
             self.playing.lock().unwrap().remove(&game_id);
+            if let (Ok(()), Some(q)) = (&result, &self.images) {
+                q.full_run_done(game_id);
+            }
             // a fresh Chrome every few games: one Chrome that played many games
             // holds on to memory (GPU, caches, renderer heaps) long after their tabs
             played += 1;
@@ -742,6 +791,197 @@ impl Runner {
             }
         }
         (uploaded, kept_existing)
+    }
+
+    /// Loads the local vision models in the background, once.
+    fn ask_vision(self: &Arc<Self>) {
+        if !self.vision_asked.swap(true, Ordering::Relaxed) {
+            tokio::spawn(self.clone().load_vision());
+        }
+    }
+
+    /// Works through the "Images only" queue, beside the workers that play.
+    async fn image_lane(self: Arc<Self>, slot: usize, queue: Arc<ImageQueue>) {
+        let log = self.log_for(slot);
+        let mut told = false;
+        while !self.stop.load(Ordering::Relaxed) {
+            if self.paused.load(Ordering::Relaxed) || !queue.has_waiting() {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            // always chosen with the local models, whatever the setting for played games
+            self.ask_vision();
+            let Some(vision) = self.vision.get().cloned() else {
+                if !told {
+                    told = true;
+                    log("[images] waiting for the local vision models".into());
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            };
+            let item = {
+                // under `playing`'s lock: a worker marks its game there before it looks at `imaging`
+                let playing = self.playing.lock().unwrap();
+                let item = queue.take(|id| !playing.contains_key(&id));
+                if let Some(i) = &item {
+                    self.imaging.lock().unwrap().insert(i.id);
+                }
+                item
+            };
+            let Some(item) = item else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            };
+            let (status, note) = match vision {
+                Some(v) => self.images_run(slot, &item, &v, &log).await,
+                None => (images::Status::Failed, "the local vision models are not available (see the log); Start again to retry them".into()),
+            };
+            log(format!("[images] {} (#{}): {note}", item.name, item.id));
+            queue.finish(item.id, status, note);
+            self.imaging.lock().unwrap().remove(&item.id);
+            let _ = self.events.send(Event::Phase { slot, game_id: None, game: None, phase: "stopped".into() });
+        }
+    }
+
+    /// One game's own art fetched, chosen and uploaded, with no play: how it ended, for
+    /// the images queue. A game with no image list leaves no run on the server.
+    async fn images_run(&self, slot: usize, item: &images::Item, vision: &Arc<crate::vision::Vision>, log: &Log) -> (images::Status, String) {
+        use images::Status;
+        let phase = |p: &str| {
+            let _ = self.events.send(Event::Phase { slot, game_id: Some(item.id), game: Some(item.name.clone()), phase: p.into() });
+        };
+        let finished = |kept: usize, uploaded: u32, kept_existing: bool, reason: &str, outcome: &str, summary: Value| {
+            let _ = self.events.send(Event::Finished {
+                slot, game_id: item.id, game: item.name.clone(), kept: kept as u32, uploaded, kept_existing,
+                reason: reason.into(), outcome: outcome.into(), summary,
+            });
+        };
+        phase("fetching art");
+        let run_log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let tee: Log = {
+            let (log, lines) = (log.clone(), run_log.clone());
+            Arc::new(move |line: String| {
+                lines.lock().unwrap().push(line.clone());
+                log(line);
+            })
+        };
+        tee(format!("== {} (#{}): images only", item.name, item.id));
+        // picked by hand: an approved game too, as Play now
+        let found = async {
+            let game = self.api.game_for(item.id, true).await?;
+            if let Some(why) = &game.not_playable {
+                anyhow::bail!("{why}");
+            }
+            let url = game.play_url.clone().ok_or_else(|| anyhow::anyhow!("the game has no URL"))?;
+            let picks = crate::art::find(&url, &tee).await?;
+            anyhow::Ok((game, url, picks))
+        };
+        let (game, url, picks) = match step("reading the game's image list", 300, found).await {
+            Ok((g, u, Some(p))) => (g, u, p),
+            Ok((_, _, None)) => {
+                let why = "no image list: only a full run can fill its gallery".to_string();
+                finished(0, 0, false, &why, "no_images", json!({}));
+                return (Status::NoImages, why);
+            }
+            Err(e) => {
+                let why = format!("{e:#}");
+                finished(0, 0, false, &why, "error", json!({}));
+                return (Status::Failed, why);
+            }
+        };
+        let run_id = match step("starting the run on the server", 30, self.api.start_run(game.id, true)).await {
+            Ok(id) => id,
+            Err(e) => {
+                let why = format!("{e:#}");
+                finished(0, 0, false, &why, "error", json!({}));
+                return (Status::Failed, why);
+            }
+        };
+        let machine = self.settings.lock().unwrap().machine.clone();
+        let result = step("fetching its images", 1800, self.images_gallery(&game, run_id, &url, &picks, vision, &phase, &tee)).await;
+        let _ = std::fs::remove_dir_all(run_dir(self.browsers.data_dir(), run_id));
+        let (kept, uploaded, kept_existing, summary, why) = match result {
+            Ok(r) => (r.kept, r.uploaded, r.kept_existing, r.summary, None),
+            Err(e) => (0, 0, false, json!({ "url": url, "source": "art" }), Some(format!("{e:#}"))),
+        };
+        // nothing sent because Stop was pressed: it waits for the next Start
+        let stopped = uploaded == 0 && !kept_existing && self.stop.load(Ordering::Relaxed);
+        let (status, note) = if stopped {
+            (Status::Waiting, "stopped before its upload".to_string())
+        } else if let Some(why) = why {
+            (Status::Failed, why)
+        } else if kept_existing {
+            (Status::Done, format!("the gallery it has is better than its {kept} images: kept"))
+        } else if uploaded > 0 {
+            (Status::Done, format!("{uploaded} images uploaded"))
+        } else if kept > 0 {
+            (Status::Failed, "the upload failed".into())
+        } else {
+            (Status::Failed, "none of its images is worth keeping".into())
+        };
+        tee(format!("[images] {note}"));
+        let ok = status == Status::Done;
+        let mut summary = summary;
+        summary["why it stopped"] = json!(note);
+        let outcome = if ok { "art" } else { "error" };
+        let log_text = std::mem::take(&mut *run_log.lock().unwrap()).join("\n");
+        let sent = self
+            .api
+            .update_run(run_id, json!({ "outcome": outcome, "summary": summary, "status": if ok { "done" } else { "failed" }, "log": log_text, "machine": machine, "kept": uploaded }))
+            .await;
+        if let Err(e) = sent {
+            log(format!("[images] the run's report was not saved: {e}"));
+        }
+        finished(kept, uploaded, kept_existing, &note, outcome, summary);
+        (status, note)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn images_gallery(
+        &self,
+        game: &Game,
+        run_id: u64,
+        url: &str,
+        picks: &[crate::art::Art],
+        vision: &Arc<crate::vision::Vision>,
+        phase: &(impl Fn(&str) + Sync),
+        tee: &Log,
+    ) -> Result<ImagesResult> {
+        let settings = self.settings.lock().unwrap().clone();
+        let t0 = std::time::Instant::now();
+        let mut strip = crate::player::strip::Strip::new("renpy");
+        strip.keep_on_disk(run_dir(self.browsers.data_dir(), run_id).join("art"));
+        crate::art::fetch(&crate::art::client()?, url, picks, &mut strip, tee).await;
+        let fetched = strip.shots.len();
+        anyhow::ensure!(fetched > 0, "none of its {} images could be fetched", picks.len());
+        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+        let ai_client = Arc::new(crate::ai_client::AiClient::new(self.api.clone(), settings.ai_keys.clone()));
+        if settings.claude {
+            ai_client.refresh_caps().await;
+        }
+        phase("choosing");
+        let judge = async {
+            if game.captured >= 10 {
+                judge_gallery(&self.api, vision, &ai_client, &settings, Some(run_id), game, tee).await
+            } else {
+                None
+            }
+        };
+        let ((mut picked, mut choice), old) = tokio::join!(choose_gallery(&strip, vision, &ai_client, &settings, Some(run_id), game, tee), judge);
+        let records = choice.as_object_mut().and_then(|o| o.remove("records"));
+        phase("uploading");
+        crate::border::crop_picks(&strip, &mut picked, tee);
+        let kept = picked.len();
+        let better = beats_old(old, game, kept, &mut choice, tee);
+        let (uploaded, kept_existing) = self.upload_picks(game, run_id, &picked, better, true, tee).await;
+        if let Some(Value::Array(rows)) = records.filter(|r| r.as_array().is_some_and(|a| !a.is_empty())) {
+            if let Err(e) = self.api.put_candidates(run_id, &rows).await {
+                tee(format!("[pick] candidates not saved: {e}"));
+            }
+        }
+        tee(format!("[art] {kept} picked of {fetched} in {}s", t0.elapsed().as_secs()));
+        let summary = json!({ "url": url, "engine": "renpy", "source": "art", "art fetched": fetched, "uploaded": uploaded, "choosing": choice });
+        Ok(ImagesResult { kept, uploaded, kept_existing, summary })
     }
 
     async fn play_run(&self, slot: usize, claim: &Claim, run_id: u64, url: &str, log: &Log) -> Result<()> {
@@ -1045,23 +1285,7 @@ impl Runner {
         let total = picked.len();
         // a larger gallery is replaced when its good, distinct shots are fewer than ours
         // (spec/screens-jev-rules.md K)
-        let mut better = false;
-        if !choice.is_null() && total > 0 && game.captured as usize > total {
-            {
-                if let Some(old) = old_gallery {
-                    better = total >= old.good;
-                    tee(format!(
-                        "[pick] old gallery: {} shots, {} good and distinct ({} repeats, rejected {:?}): {}",
-                        old.total,
-                        old.good,
-                        old.repeats,
-                        old.rejected,
-                        if better { "replaced by this run's picks" } else { "better than this run: kept" }
-                    ));
-                    choice["old gallery"] = json!({ "shots": old.total, "good": old.good, "repeats": old.repeats, "rejected": old.rejected, "replaced": better });
-                }
-            }
-        }
+        let better = !choice.is_null() && beats_old(old_gallery, &game, total, &mut choice, &tee);
         let (uploaded, kept_existing) = self.upload_picks(&game, run_id, &picked, better, claim.allow_approved, &tee).await;
         if uploaded > 0 {
             tee(format!("Uploaded {uploaded} shots to the gallery."));
@@ -1152,6 +1376,31 @@ impl Runner {
         Ok(())
     }
 
+}
+
+/// What `Runner::images_gallery` made of a game's images.
+struct ImagesResult {
+    kept: usize,
+    uploaded: u32,
+    kept_existing: bool,
+    summary: Value,
+}
+
+/// A gallery larger than this run's `total` picks: whether its good, distinct shots are
+/// no more than ours, so it is replaced all the same (noted in `choice`).
+fn beats_old(old: Option<OldGallery>, game: &Game, total: usize, choice: &mut Value, log: &Log) -> bool {
+    let Some(old) = old.filter(|_| total > 0 && game.captured as usize > total) else { return false };
+    let better = total >= old.good;
+    log(format!(
+        "[pick] old gallery: {} shots, {} good and distinct ({} repeats, rejected {:?}): {}",
+        old.total,
+        old.good,
+        old.repeats,
+        old.rejected,
+        if better { "replaced by this run's picks" } else { "better than this run: kept" }
+    ));
+    choice["old gallery"] = json!({ "shots": old.total, "good": old.good, "repeats": old.repeats, "rejected": old.rejected, "replaced": better });
+    better
 }
 
 /// What the gallery a run would replace is worth (spec/screens-jev-rules.md K).

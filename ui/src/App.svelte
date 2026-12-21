@@ -6,7 +6,7 @@
   import Games from './lib/Games.svelte'
   import Settings from './lib/Settings.svelte'
   import Workers from './lib/Workers.svelte'
-  import { app, call, listenAll, loadUsage, refresh } from './lib/state.svelte'
+  import { app, call, IMAGE_SLOT, listenAll, loadUsage, refresh } from './lib/state.svelte'
 
   let drawer = $state<number | null>(null)
   let settings = $state(false)
@@ -24,6 +24,9 @@
     try {
       await invoke('start')
       app.running = true
+      app.imagesOnly = false
+      // Start on a paused images-only run resumes it
+      if (app.paused) await call('pause', { paused: false })
       app.paused = false
     } catch (e) {
       // stays on screen (a toast went away before anyone read it)
@@ -43,6 +46,7 @@
     await call('stop')
     starting = false
     app.running = false
+    app.imagesOnly = false
     app.workers = {}
   }
 </script>
@@ -61,16 +65,17 @@
       </div>
 
       <div class="ml-6 flex items-center gap-2">
-        {#if !app.running}
+        {#if !app.running || app.imagesOnly}
           <button class="btn-primary" disabled={starting} onclick={start}>{starting ? 'Starting…' : '▶ Start'}</button>
-        {:else}
+        {/if}
+        {#if app.running}
           <button class="btn-ghost" onclick={pause}>{app.paused ? '▶ Resume' : '⏸ Pause'}</button>
           <button class="btn-danger" disabled={starting} onclick={stop}>{starting ? 'Finishing games…' : '■ Stop'}</button>
         {/if}
         <span class="text-xs text-zinc-400">
           {#if app.running}
             <span class="mr-1 inline-block h-2 w-2 rounded-full {app.paused ? 'bg-amber-400' : 'animate-pulse bg-emerald-400'}"></span>
-            {app.paused ? 'paused' : `${Object.keys(app.workers).length} playing`}{app.config?.workers === null ? ` · ${app.target} workers (auto)` : ''}
+            {app.paused ? 'paused' : app.imagesOnly ? 'images only' : `${Object.keys(app.workers).filter((s) => Number(s) < IMAGE_SLOT).length} playing`}{!app.imagesOnly && app.config?.workers === null ? ` · ${app.target} workers (auto)` : ''}
           {:else}idle{/if}
           {#if app.played} · {app.played} done this session{/if}
           {#if app.models?.error} · <span class="text-rose-300" title={app.models.error}>vision models unavailable: score-only pick</span>
